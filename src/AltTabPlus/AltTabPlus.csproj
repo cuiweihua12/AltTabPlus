@@ -31,8 +31,8 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <!-- 不额外剥离符号；产物由 AOT 自身裁剪已足够精简 -->
     <StripSymbols>false</StripSymbols>
-    <!-- AOT 单一目标架构（跨架构不能混编）；如需 arm64 另编一份 -->
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- AOT 不能跨架构混编，需按目标架构分别发布；由命令行 -r 指定（CI 矩阵两条腿分别为 win-x64 / win-arm64） -->
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
   </PropertyGroup>
 
   <ItemGroup>

@@ -7,7 +7,7 @@
 ## 技术栈
 
 - 语言 / 框架：C# + .NET 10（`net10.0-windows`）+ Windows Forms（Native AOT 编译）
-- 目标平台：`win-x64`（Native AOT 单一架构），Per-Monitor V2 DPI 感知
+- 目标平台：`win-x64` 与 `win-arm64`（Native AOT 按架构分别编译），Per-Monitor V2 DPI 感知
 - 分发形态：Native AOT 自包含**单文件 exe**（约 15.6 MB），目标机免装 .NET 运行时
 - 权限：`app.manifest` 声明 `asInvoker` 普通权限，需要时可在托盘一键提权重启
 - 单实例：以命名互斥体限制，重复启动只提示「已在运行」，避免两个实例互抢 Alt+Tab 与窗口类冲突
@@ -83,8 +83,9 @@
 ```bash
 cd src/AltTabPlus
 
-# 编译：一步即出成品（自包含单文件由 AOT 自带，无需再分「完整版 / 精简版」）
-dotnet publish -c Release -r win-x64
+# 编译：一步即出成品，按目标架构各出一个自包含单文件（无需再分「完整版 / 精简版」）
+dotnet publish -c Release -r win-x64    # x64
+dotnet publish -c Release -r win-arm64  # arm64
 ```
 
 关键工程配置（见 `AltTabPlus.csproj`）：
@@ -94,13 +95,13 @@ dotnet publish -c Release -r win-x64
 | `<PublishAot>true</PublishAot>` | 启用 Native AOT 预编译 |
 | `<_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>` | 跳过 SDK 对「WinForms + 裁剪」的前置拦截（官方未公开的内部开关） |
 | `<BuiltInComInteropSupport>true</BuiltInComInteropSupport>` | AOT 下启用内建 COM 互操作 |
-| `<RuntimeIdentifier>win-x64</RuntimeIdentifier>` | AOT 单一目标架构；如需 arm64 改此值另编一份 |
+| `<RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>` | AOT 按架构分别发布，实际目标由命令行 `-r` 指定 |
 | `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` | 虚拟桌面 COM 调用改用函数指针（见下） |
 | `PackageReference PublishAotCross.Tools` | 交叉 / 免 VS 的原生链接工具链，仅编译期生效、不进产物 |
 
 > **AOT 适配要点**：`Marshal.SizeOf(typeof(T))` 改为 `Marshal.SizeOf<T>()`；`Enum.GetValues(typeof(T))` 改为 `Enum.GetValues<T>()` 并给泛型补 `Enum` 约束；虚拟桌面判断原本用 `[ComImport]` 的 coclass（AOT 下构造函数必然抛异常），改为 `CoCreateInstance` 取接口指针后按 vtable 偏移用函数指针调用。
 
-自动化：推送 `main` 或 `v3` 分支会触发 GitHub Actions（`.github/workflows/build.yml`）在 Windows 运行器上自动出包，产物为构件 `AltTabPlus-windows-x64-aot`，本地无需搭环境。
+自动化：推送 `main` 或 `v3` 分支会触发 GitHub Actions（`.github/workflows/build.yml`），在 **x64 与 arm64 两台 Windows 运行器上分别原生编译**，一次运行即产出两个架构的 exe——可分别取构件 `AltTabPlus-windows-x64-aot` / `AltTabPlus-windows-arm64-aot`，也可取合并构件 `AltTabPlus-windows-aot` 一次拿到两个文件；本地无需搭环境。
 
 也可以在 Visual Studio 2022 打开 `AltTabPlus.csproj` 编译运行。
 
