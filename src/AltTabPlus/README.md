@@ -1,14 +1,14 @@
 # AltTabPlus 实现说明
 
-本目录是「多屏 Alt+Tab 切换器」的**可编译实现**（当前稳定版，分支 `code/winforms-v2-stable`）。面板默认只列出鼠标所在屏幕的窗口，也可扩大为所有屏幕；界面为实色底 + 双缓冲自绘。
+本目录是「多屏 Alt+Tab 切换器」的**可编译实现**（.NET 10 Native AOT 版，分支 `v3`）。面板默认只列出鼠标所在屏幕的窗口，也可扩大为所有屏幕；界面为实色底 + 双缓冲自绘。
 
 ---
 
 ## 技术栈
 
-- 语言 / 框架：C# + .NET 8（`net8.0-windows`）+ Windows Forms
-- 目标平台：`win-x64` 与 `win-arm64`，Per-Monitor V2 DPI 感知
-- 分发形态：可发布为**单文件 exe**；完整版自带运行时免安装，精简版需目标机已装 .NET 8 桌面运行时
+- 语言 / 框架：C# + .NET 10（`net10.0-windows`）+ Windows Forms（Native AOT 编译）
+- 目标平台：`win-x64`（Native AOT 单一架构），Per-Monitor V2 DPI 感知
+- 分发形态：Native AOT 自包含**单文件 exe**（约 15.6 MB），目标机免装 .NET 运行时
 - 权限：`app.manifest` 声明 `asInvoker` 普通权限，需要时可在托盘一键提权重启
 - 单实例：以命名互斥体限制，重复启动只提示「已在运行」，避免两个实例互抢 Alt+Tab 与窗口类冲突
 
@@ -78,41 +78,31 @@
 
 ## 构建
 
+本项目以 **.NET 10 Native AOT** 方式发布：编译期即把 IL 预编译成本机机器码，产出**自包含单文件 exe**（约 15.6 MB，目标机免装 .NET 运行时），启动也比 JIT 更快。
+
 ```bash
 cd src/AltTabPlus
 
-# ① 完整版（推荐）：自包含 + 单文件 + 压缩 + 内嵌原生库，目标机免装运行库
-#    x64 产物约 66 MB，输出在 bin/Release/net8.0-windows/win-x64/publish/
-dotnet publish -c Release -r win-x64 --self-contained true \
-  -p:PublishSingleFile=true \
-  -p:EnableCompressionInSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true
-
-# ② 精简版：框架依赖 + 单文件，产物约 190 KB，需目标机已装 .NET 8 桌面运行时（x64）
-dotnet publish -c Release -r win-x64 --self-contained false \
-  -p:PublishSingleFile=true \
-  -p:PublishTrimmed=false
-
-# ③ ARM64 完整版：参数与 ① 相同，仅把 RID 换成 win-arm64
-dotnet publish -c Release -r win-arm64 --self-contained true \
-  -p:PublishSingleFile=true \
-  -p:EnableCompressionInSingleFile=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true
+# 编译：一步即出成品（自包含单文件由 AOT 自带，无需再分「完整版 / 精简版」）
+dotnet publish -c Release -r win-x64
 ```
 
-发布参数说明：
+关键工程配置（见 `AltTabPlus.csproj`）：
 
-| 参数 | 作用 |
+| 配置 | 作用 |
 |------|------|
-| `--self-contained true` | 把 .NET 运行时打进 exe，目标机免装运行库，体积较大 |
-| `--self-contained false` | 框架依赖，exe 只含应用本体，需目标机预装 .NET 8 桌面运行时 |
-| `-p:PublishSingleFile=true` | 合成单个 exe |
-| `-p:EnableCompressionInSingleFile=true` | 压缩包内运行时，体积约减半；**仅自包含模式可用**，框架依赖模式下会报 `NETSDK1176` |
-| `-p:IncludeNativeLibrariesForSelfExtract=true` | 把原生库一并打进单文件，首次运行解压到临时目录（首启略慢） |
+| `<PublishAot>true</PublishAot>` | 启用 Native AOT 预编译 |
+| `<_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>` | 跳过 SDK 对「WinForms + 裁剪」的前置拦截（官方未公开的内部开关） |
+| `<BuiltInComInteropSupport>true</BuiltInComInteropSupport>` | AOT 下启用内建 COM 互操作 |
+| `<RuntimeIdentifier>win-x64</RuntimeIdentifier>` | AOT 单一目标架构；如需 arm64 改此值另编一份 |
+| `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` | 虚拟桌面 COM 调用改用函数指针（见下） |
+| `PackageReference PublishAotCross.Tools` | 交叉 / 免 VS 的原生链接工具链，仅编译期生效、不进产物 |
 
-> 完整版与精简版**功能完全一致**，差别只在是否自带运行时。不确定目标机是否装过 .NET 8 时，用完整版。
+> **AOT 适配要点**：`Marshal.SizeOf(typeof(T))` 改为 `Marshal.SizeOf<T>()`；`Enum.GetValues(typeof(T))` 改为 `Enum.GetValues<T>()` 并给泛型补 `Enum` 约束；虚拟桌面判断原本用 `[ComImport]` 的 coclass（AOT 下构造函数必然抛异常），改为 `CoCreateInstance` 取接口指针后按 vtable 偏移用函数指针调用。
 
-也可以在 Visual Studio 2022 直接打开 `AltTabPlus.csproj` 编译运行。
+自动化：推送 `main` 或 `v3` 分支会触发 GitHub Actions（`.github/workflows/build.yml`）在 Windows 运行器上自动出包，产物为构件 `AltTabPlus-windows-x64-aot`，本地无需搭环境。
+
+也可以在 Visual Studio 2022 打开 `AltTabPlus.csproj` 编译运行。
 
 ---
 
