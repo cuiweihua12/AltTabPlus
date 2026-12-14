@@ -374,43 +374,52 @@ namespace AltTabPlus
         }
 
         // ==================== 虚拟桌面（COM） ====================
+        // Native AOT 不支持 [ComImport] 的内置 COM 互操作（编译器判定其 coclass 构造函数
+        // “will always throw”），因此这里不走托管 RCW，改为 CoCreateInstance 取接口指针后，
+        // 按 vtable 偏移用函数指针直接调用——纯 P/Invoke，无反射、无动态代码，AOT 安全。
 
-        [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")]
-        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        public interface IVirtualDesktopManager
-        {
-            [PreserveSig]
-            int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, out int onCurrentDesktop);
-            [PreserveSig]
-            int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
-            [PreserveSig]
-            int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
-        }
+        private static readonly Guid CLSID_VirtualDesktopManager = new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a");
+        private static readonly Guid IID_IVirtualDesktopManager = new Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b");
+        private const uint CLSCTX_INPROC_SERVER = 0x1;
 
-        [ComImport, Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")]
-        private class VirtualDesktopManagerClass { }
+        [DllImport("ole32.dll", ExactSpelling = true, PreserveSig = true)]
+        private static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
 
-        private static IVirtualDesktopManager _vdm;
+        /// <summary>IVirtualDesktopManager 的接口指针（IUnknown*）；IntPtr.Zero 表示不可用。</summary>
+        private static IntPtr _vdmPtr;
         private static bool _vdmUnavailable;
 
         /// <summary>
         /// 窗口是否位于当前虚拟桌面。无法判定时保守返回 true（视为在当前桌面，不过滤），
         /// 避免在老系统或接口异常时误删正常窗口。
         /// </summary>
-        public static bool IsWindowOnCurrentVirtualDesktop(IntPtr hwnd)
+        public static unsafe bool IsWindowOnCurrentVirtualDesktop(IntPtr hwnd)
         {
             try
             {
-                if (_vdm == null && !_vdmUnavailable)
+                if (_vdmPtr == IntPtr.Zero && !_vdmUnavailable)
                 {
-                    try { _vdm = (IVirtualDesktopManager)new VirtualDesktopManagerClass(); }
-                    catch { _vdmUnavailable = true; }
+                    Guid clsid = CLSID_VirtualDesktopManager;
+                    Guid iid = IID_IVirtualDesktopManager;
+                    IntPtr p;
+                    if (CoCreateInstance(ref clsid, IntPtr.Zero, CLSCTX_INPROC_SERVER, ref iid, out p) == 0 && p != IntPtr.Zero)
+                        _vdmPtr = p;
+                    else
+                        _vdmUnavailable = true;
                 }
-                if (_vdm == null)
+                if (_vdmPtr == IntPtr.Zero)
                     return true;
 
+                // IVirtualDesktopManager 的 vtable（x64 每项一个指针）：
+                //   [0] QueryInterface  [1] AddRef  [2] Release
+                //   [3] IsWindowOnCurrentVirtualDesktop  [4] GetWindowDesktopId  [5] MoveWindowToDesktop
+                IntPtr vtbl = Marshal.ReadIntPtr(_vdmPtr);
+                IntPtr fn = Marshal.ReadIntPtr(vtbl, 3 * IntPtr.Size);
+                var call = (delegate* unmanaged<IntPtr, IntPtr, int*, int>)fn;
+
                 int on;
-                if (_vdm.IsWindowOnCurrentVirtualDesktop(hwnd, out on) != 0)
+                int hr = call(_vdmPtr, hwnd, &on);
+                if (hr != 0)
                     return true;
                 return on != 0;
             }
@@ -530,7 +539,7 @@ namespace AltTabPlus
         public static Rectangle GetExtendedFrame(IntPtr hwnd)
         {
             RECT r;
-            if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) == 0)
+            if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf<RECT>()) == 0)
             {
                 var rect = ToRectangle(r);
                 if (rect.Width > 0 && rect.Height > 0)
@@ -547,7 +556,7 @@ namespace AltTabPlus
             if (IsIconic(hwnd))
             {
                 var wp = new WINDOWPLACEMENT();
-                wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                wp.length = Marshal.SizeOf<WINDOWPLACEMENT>();
                 if (GetWindowPlacement(hwnd, ref wp))
                 {
                     var nr = wp.rcNormalPosition;
@@ -562,7 +571,7 @@ namespace AltTabPlus
         public static Rectangle GetMonitorRect(IntPtr hmon, bool work)
         {
             var mi = new MONITORINFO();
-            mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            mi.cbSize = Marshal.SizeOf<MONITORINFO>();
             if (GetMonitorInfo(hmon, ref mi))
             {
                 var r = work ? mi.rcWork : mi.rcMonitor;

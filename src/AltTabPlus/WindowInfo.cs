@@ -88,7 +88,7 @@ namespace AltTabPlus
             if (info.IsMinimized)
             {
                 var wp = new Native.WINDOWPLACEMENT();
-                wp.length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                wp.length = System.Runtime.InteropServices.Marshal.SizeOf<Native.WINDOWPLACEMENT>();
                 if (Native.GetWindowPlacement(hwnd, ref wp))
                 {
                     var nr = wp.rcNormalPosition;
@@ -119,7 +119,7 @@ namespace AltTabPlus
                 else
                 {
                     var wp = new Native.WINDOWPLACEMENT();
-                    wp.length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                    wp.length = System.Runtime.InteropServices.Marshal.SizeOf<Native.WINDOWPLACEMENT>();
                     if (Native.GetWindowPlacement(hwnd, ref wp))
                     {
                         var nr = wp.rcNormalPosition;

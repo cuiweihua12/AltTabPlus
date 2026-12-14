@@ -2,16 +2,16 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>AltTabPlus</AssemblyName>
     <RootNamespace>AltTabPlus</RootNamespace>
     <Product>AltTabPlus</Product>
     <AssemblyTitle>同屏 Alt+Tab 缩略图切换器</AssemblyTitle>
-    <Version>23.0.0.0</Version>
-    <FileVersion>23.0.0.0</FileVersion>
-    <AssemblyVersion>23.0.0.0</AssemblyVersion>
+    <Version>25.0.0.0</Version>
+    <FileVersion>25.0.0.0</FileVersion>
+    <AssemblyVersion>25.0.0.0</AssemblyVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -20,15 +20,30 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>none</DebugType>
-    <!-- 规范声明适用 x64 与 ARM64 -->
-    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+
+    <!-- Native AOT：预编译为本机机器码，自包含单文件、启动更快、体积更小 -->
+    <PublishAot>true</PublishAot>
+    <!-- WinForms 内部存在反射路径，需跳过 SDK 的裁剪前置拦截（官方未公开的内部开关） -->
+    <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
+    <!-- AOT 下默认关闭内建 COM 互操作，本程序需用到系统 COM 组件，故显式开启 -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <!-- 不额外剥离符号；产物由 AOT 自身裁剪已足够精简 -->
+    <StripSymbols>false</StripSymbols>
+    <!-- AOT 单一目标架构（跨架构不能混编）；如需 arm64 另编一份 -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- 同一份 ico 嵌入程序集，托盘图标运行时从内存加载（不依赖外部文件） -->
     <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 交叉/免 VS 编译支持：改用 xwin SDK 导入库 + lld-link + Zig 完成原生链接。
+         仅参与编译链接，不进入最终产物；在 Windows 自带 VS 的环境下也照常可用。 -->
+    <PackageReference Include="PublishAotCross.Tools" Version="0.6.0.7" />
   </ItemGroup>
 
 </Project>

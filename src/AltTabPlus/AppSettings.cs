@@ -224,10 +224,10 @@ namespace AltTabPlus
             return HotkeySpec.IsValidKey(v) ? v : def;
         }
 
-        private static T ClampEnum<T>(int v) where T : struct
+        private static T ClampEnum<T>(int v) where T : struct, Enum
         {
             // 越界值一律回到默认 0 档之外的第一项合法值，杜绝 InvalidEnumArgumentException
-            var values = Enum.GetValues(typeof(T));
+            var values = Enum.GetValues<T>();
             int min = (int)values.GetValue(0);
             int max = (int)values.GetValue(values.Length - 1);
             if (v < min || v > max) v = min;
