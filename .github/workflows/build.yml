@@ -10,6 +10,7 @@ name: build
 on:
   push:
     branches: [ main, v3 ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -80,3 +81,33 @@ jobs:
           name: AltTabPlus-windows-aot
           path: dist
           if-no-files-found: error
+
+  release:
+    name: 发布 Release（仅 v* 标签触发）
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 检出代码（读取发布说明）
+        uses: actions/checkout@v4
+
+      - name: 下载合并产物（含 x64 与 arm64）
+        uses: actions/download-artifact@v4
+        with:
+          name: AltTabPlus-windows-aot
+          path: dist
+
+      - name: 校验产物
+        run: ls -l dist
+
+      - name: 创建 Release 并上传两个架构的 exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${GITHUB_REF_NAME}"
+          --repo "${GITHUB_REPOSITORY}"
+          --title "AltTabPlus ${GITHUB_REF_NAME}（.NET 10 Native AOT）"
+          --notes-file docs/release-notes-v25.md
+          dist/AltTabPlus-x64.exe dist/AltTabPlus-arm64.exe
