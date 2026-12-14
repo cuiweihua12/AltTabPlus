@@ -1,0 +1,64 @@
+name: build
+
+# 触发时机：
+#  - 推送到 main 分支时自动构建
+#  - 需要时可到 Actions 页面手动触发（Run workflow）
+# 说明：本工作流只负责在 GitHub 免费提供的 windows 运行器上编译出可执行文件，
+#      并把结果作为可下载的构件（Artifact）保留，不自动创建发行版（Release）。
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    name: Windows x64 构建
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 还原依赖
+        run: dotnet restore src/AltTabPlus/AltTabPlus.csproj -r win-x64
+
+      - name: 编译完整版（自带运行时，目标机免装 .NET）
+        run: >
+          dotnet publish src/AltTabPlus/AltTabPlus.csproj
+          -c Release -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -o out/full
+
+      - name: 编译精简版（体积小，目标机需有 .NET 桌面运行时）
+        run: >
+          dotnet publish src/AltTabPlus/AltTabPlus.csproj
+          -c Release -r win-x64
+          --self-contained false
+          -p:PublishSingleFile=true
+          -o out/lite
+
+      - name: 统一产物文件名
+        shell: pwsh
+        run: |
+          Copy-Item out/full/AltTabPlus.exe out/AltTabPlus-x64-full.exe
+          Copy-Item out/lite/AltTabPlus.exe out/AltTabPlus-x64-lite.exe
+          Get-ChildItem out/*.exe | Select-Object Name, Length
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: AltTabPlus-windows-x64
+          path: |
+            out/AltTabPlus-x64-full.exe
+            out/AltTabPlus-x64-lite.exe
+          if-no-files-found: error
