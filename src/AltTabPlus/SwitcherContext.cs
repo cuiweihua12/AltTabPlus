@@ -139,6 +139,7 @@ namespace AltTabPlus
             _tray.Visible = true;
 
             var menu = new ContextMenuStrip();
+            ApplyMenuSkin(menu);
             menu.Items.Add("设置...", null, (s, e) => OpenSettings());
             menu.Items.Add("使用说明", null, (s, e) => ShowAbout());
 
@@ -157,6 +158,30 @@ namespace AltTabPlus
             menu.Items.Add("退出", null, (s, e) => ExitApp());
             _tray.ContextMenuStrip = menu;
             _tray.DoubleClick += (s, e) => OpenSettings();
+        }
+
+        /// <summary>托盘菜单套用新版皮肤：自绘渲染器、去掉图标栏、展开时切圆角。</summary>
+        private void ApplyMenuSkin(ContextMenuStrip menu)
+        {
+            var pal = _cfg.ResolveDark() ? Palette.Dark() : Palette.Light();
+            menu.Renderer = new UiMenuRenderer(pal);
+            menu.BackColor = pal.MenuBack;
+            menu.ForeColor = pal.MenuText;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = false;
+            menu.Font = new Font(UiPaint.PickFamily(), 9.5f);
+            menu.Padding = new Padding(0, 4, 0, 4);
+            menu.Opened += delegate { ApplyMenuRegion(menu); };
+        }
+
+        private static void ApplyMenuRegion(ToolStripDropDown dd)
+        {
+            try
+            {
+                using (var p = UiPaint.Rounded(new Rectangle(0, 0, dd.Width, dd.Height), 10))
+                    dd.Region = new Region(p);
+            }
+            catch { }
         }
 
         private void OpenSettings()
@@ -193,7 +218,7 @@ namespace AltTabPlus
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v21\n\n" +
+                "同屏 Alt+Tab 切换器 v26\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +

@@ -1,22 +1,73 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace AltTabPlus
 {
     /// <summary>
-    /// 标准 WinForms 设置窗口。
-    /// 关键点（针对历史“设置窗口打开失败：类已存在 / 打开设置后 Alt+Tab 失灵”）：
-    /// 1) 不手动 RegisterClass、不自定义 CreateParams.ClassName——窗口类由 WinForms 框架注册，
-    ///    框架内部保证只注册一次，不会触发 Win32 错误 1410（ERROR_CLASS_ALREADY_EXISTS）。
-    /// 2) 打开设置时主程序不卸载、不暂停键盘钩子；本窗口是普通可激活窗口，不影响 Alt+Tab 接管。
-    /// 3) 单实例：重复点托盘只把已打开的窗口前置，不重复 new（彻底回避任何重复创建路径）。
-    /// 4) 所有 ComboBox 用受控的固定项集合 + 安全索引，越界值夹取，杜绝构造期枚举异常。
+    /// 设置窗口：无边框圆角版式，分组底 / 行分隔线 / 静态文字全部自绘，
+    /// 交互件改用 UiControls 的自绘控件（开关 / 下拉 / 组合键录入 / 按钮）。
+    /// 逻辑与旧版完全一致：读写 AppSettings、组合键冲突检测、开机自启开关，不新增功能。
     /// </summary>
     internal sealed class SettingsForm : Form
     {
+        private const int HK_SWITCH = 0;
+        private const int HK_CLOSE = 1;
+        private const int HK_SCOPE = 2;
+        private const int HK_VD = 3;
+
+        private const int FORM_W = 720;      // 96 DPI 设计宽
+        private const int PAD_X = 18;
+        private const int HEAD_H = 54;
+        private const int ROW_H = 32;
+        private const int GROUP_HEAD = 24;
+        private const int GROUP_PAD = 4;
+        private const int GAP = 8;
+
         private static SettingsForm _open;
+
+        private readonly AppSettings _settings;
+        private readonly Action _onApplied;
+
+        private Palette _pal;
+
+        private Font _fontTitle, _fontSub, _fontGroup, _fontText, _fontHint;
+
+        private UiSelect _cardSize, _theme;
+        private UiSwitch _badges, _subtitle, _scopeAll, _allVd, _startup;
+        private readonly UiKeycap[] _hkBoxes = new UiKeycap[4];
+        private UiButton _btnOk, _btnCancel, _btnApply, _btnReset, _btnClose;
+
+        private readonly List<Group> _groups = new List<Group>();
+        private int _footerLineY;
+        private Rectangle _statusRect;
+        private string _statusText = "";
+        private bool _statusBad;
+
+        private int _hkSwitchMods, _hkSwitchKey;
+        private int _hkCloseMods, _hkCloseKey;
+        private int _hkScopeMods, _hkScopeKey;
+        private int _hkVdMods, _hkVdKey;
+
+        private bool _dragging;
+        private Point _dragCursor;
+        private Point _dragForm;
+
+        /// <summary>一个设置分组：标题、外框、若干行的标签与行矩形、可选提示行。</summary>
+        private sealed class Group
+        {
+            public string Title;
+            public Rectangle Rect;
+            public string[] Labels;
+            public Rectangle[] Rows;
+            public string Hint;
+            public Rectangle HintRect;
+        }
+
+        // ---------------------------------------------------------------- 打开入口
 
         public static void ShowOnce(AppSettings settings, Action onApplied)
         {
@@ -32,6 +83,7 @@ namespace AltTabPlus
                 catch { }
                 return;
             }
+
             SettingsForm form = null;
             try
             {
@@ -66,31 +118,13 @@ namespace AltTabPlus
 
             try
             {
-                MessageBox.Show(msg, "同屏 Alt+Tab 切换器",
+                MessageBox.Show(msg, "AltTabPlus",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             catch { }
         }
 
-        private readonly AppSettings _settings;
-        private readonly Action _onApplied;
-
-        private readonly ComboBox _cardSize;
-        private readonly ComboBox _theme;
-        private readonly CheckBox _allVd;
-        private readonly CheckBox _scopeAll;
-        private readonly CheckBox _startup;
-        private readonly CheckBox _badges;
-        private readonly CheckBox _subtitle;
-
-        // 快捷键：各动作当前值（录制框改动时同步更新，Commit 时写回设置）
-        private const int HK_SWITCH = 0, HK_CLOSE = 1, HK_SCOPE = 2, HK_VD = 3;
-        private int _hkSwitchMods, _hkSwitchKey;
-        private int _hkCloseMods, _hkCloseKey;
-        private int _hkScopeMods, _hkScopeKey;
-        private int _hkVdMods, _hkVdKey;
-        private Label _hotkeyStatus;
-        private readonly TextBox[] _hkBoxes = new TextBox[4];   // 四个动作的录制框，便于“恢复默认”时同步文本
+        // ---------------------------------------------------------------- 构造
 
         private SettingsForm(AppSettings settings, Action onApplied)
         {
@@ -102,276 +136,401 @@ namespace AltTabPlus
             _hkScopeMods = settings.ScopeMods; _hkScopeKey = settings.ScopeKey;
             _hkVdMods = settings.VdMods; _hkVdKey = settings.VdKey;
 
-            Text = "同屏 Alt+Tab 切换器 - 设置";
+            _pal = settings.ResolveDark() ? Palette.Dark() : Palette.Light();
+
+            Text = "AltTabPlus - 设置";
             Icon = AppResources.AppIcon;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 660);
-            Font = new Font("Microsoft YaHei UI", 9f);
+            KeyPreview = true;
             AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font(UiPaint.PickFamily(), 9.5f);
 
-            int pad = 16, gap = 8;
-            int left = pad, top = pad;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = _pal.PanelBack;
 
-            // ---- 外观分组 ----
-            var grpLook = new GroupBox
-            {
-                Text = "外观",
-                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 142)
-            };
-            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle);
-            Controls.Add(grpLook);
+            // 透明子控件的重绘会走父窗口的 Paint 事件（不走 OnPaint 覆写），
+            // 所以整套自绘都挂在 Paint 事件上，删掉 OnPaintBackground 的默认填充。
+            Paint += Form_Paint;
 
-            // ---- 切换范围分组 ----
-            var grpScope = new GroupBox
-            {
-                Text = "切换范围",
-                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 168)
-            };
-            BuildScopeGroup(grpScope, out _allVd, out _scopeAll);
-            Controls.Add(grpScope);
-
-            // ---- 快捷键分组 ----
-            var grpHotkey = new GroupBox
-            {
-                Text = "快捷键",
-                Bounds = new Rectangle(pad, grpScope.Bottom + gap, ClientSize.Width - pad * 2, 186)
-            };
-            BuildHotkeyGroup(grpHotkey);
-            Controls.Add(grpHotkey);
-
-            // ---- 常规分组 ----
-            var grpGeneral = new GroupBox
-            {
-                Text = "常规",
-                Bounds = new Rectangle(pad, grpHotkey.Bottom + gap, ClientSize.Width - pad * 2, 64)
-            };
-            _startup = new CheckBox
-            {
-                Text = "开机时自动启动",
-                Left = 14, Top = 26, Width = grpGeneral.Width - 28,
-                Checked = AppSettings.IsStartupEnabled()
-            };
-            grpGeneral.Controls.Add(_startup);
-            Controls.Add(grpGeneral);
-
-            // ---- 底部按钮 ----
-            int btnW = 86, btnH = 30;
-            int btnTop = grpGeneral.Bottom + 14;
-            var btnCancel = new Button { Text = "取消", Width = btnW, Height = btnH, Left = ClientSize.Width - pad - btnW, Top = btnTop, DialogResult = DialogResult.Cancel };
-            var btnApply = new Button { Text = "应用", Width = btnW, Height = btnH, Top = btnTop };
-            btnApply.Left = btnCancel.Left - btnW - 8;
-            var btnOk = new Button { Text = "确定", Width = btnW, Height = btnH, Top = btnTop };
-            btnOk.Left = btnApply.Left - btnW - 8;
-
-            btnOk.Click += (s, e) => { if (Commit()) { Close(); } };
-            btnApply.Click += (s, e) => { Commit(); };
-            btnCancel.Click += (s, e) => { Close(); };
-
-            // 左下角「恢复默认」：一键把全部设置恢复为程序默认值并立即保存生效
-            var btnReset = new Button { Text = "恢复默认", Width = btnW + 10, Height = btnH, Left = pad, Top = btnTop };
-            btnReset.Click += (s, e) => OnResetDefaults();
-
-            Controls.Add(btnOk);
-            Controls.Add(btnApply);
-            Controls.Add(btnCancel);
-            Controls.Add(btnReset);
-            AcceptButton = btnOk;
-            CancelButton = btnCancel;
-
-            FormClosed += (s, e) => { _open = null; };
+            BuildFonts();
+            BuildLayout();
+            BuildControls();
+            ApplyToControls(_settings);
+            _startup.Checked = AppSettings.IsStartupEnabled();
         }
 
-        /// <summary>
-        /// 修正 DropDownList 下拉列表底部多出空白行：高 DPI 下原生下拉会按整行取整，
-        /// 与项数不整除时底部露出 1~2 个空行。关闭 IntegralHeight 并把下拉高度精确设为
-        /// 「项数 × 项高 + 边框」，列表高度与项数严丝合缝，不再多出空白选项框。
-        /// </summary>
-        private static void FixDropDown(ComboBox cb)
+        private void BuildFonts()
+        {
+            var fam = Font.FontFamily;
+            float b = Font.Size;
+            _fontTitle = new Font(fam, b * 1.30f, FontStyle.Bold);
+            _fontSub = new Font(fam, b * 0.92f, FontStyle.Regular);
+            _fontGroup = new Font(fam, b * 1.00f, FontStyle.Bold);
+            _fontText = new Font(fam, b * 1.00f, FontStyle.Regular);
+            _fontHint = new Font(fam, b * 0.92f, FontStyle.Regular);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // 句柄建立后 AutoScale 已完成，字体基准可能被缩放，这里按最终字号重建自绘字体。
+            BuildFonts();
+            ApplyRoundRegion();
+        }
+
+        private void ApplyRoundRegion()
         {
             try
             {
-                cb.IntegralHeight = false;
-                Action apply = () =>
-                {
-                    try
-                    {
-                        int n = Math.Max(1, cb.Items.Count);
-                        int rows = Math.Min(n, 12);
-                        cb.DropDownHeight = cb.ItemHeight * rows + 2;
-                    }
-                    catch { }
-                };
-                cb.HandleCreated += (s, e) => apply();
-                cb.FontChanged += (s, e) => apply();
-                apply();
+                using (var p = UiPaint.Rounded(new Rectangle(0, 0, Width, Height), 16))
+                    Region = new Region(p);
             }
             catch { }
         }
 
-        private void BuildLookGroup(GroupBox g, out ComboBox cardSize, out ComboBox theme,
-            out CheckBox badges, out CheckBox subtitle)
+        protected override void OnPaintBackground(PaintEventArgs e)
         {
-            var lblSize = new Label { Text = "卡片大小：", Left = 14, Top = 28, AutoSize = true };
-            cardSize = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Left = 96, Top = 24, Width = 150
-            };
-            cardSize.Items.AddRange(new object[] { "紧凑", "标准", "大卡片" });
-            // 固定三项，安全夹取到 [0,2]
-            int cs = (int)_settings.CardSize;
-            cardSize.SelectedIndex = Math.Max(0, Math.Min(2, cs));
-            FixDropDown(cardSize);
-
-            var lblTheme = new Label { Text = "配色主题：", Left = 14, Top = 60, AutoSize = true };
-            theme = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Left = 96, Top = 56, Width = 150
-            };
-            theme.Items.AddRange(new object[] { "跟随系统", "深色", "浅色" });
-            int th = (int)_settings.Theme;
-            theme.SelectedIndex = Math.Max(0, Math.Min(2, th));
-            FixDropDown(theme);
-
-            badges = new CheckBox
-            {
-                Text = "卡片显示序号角标（按住 Alt 按数字键直选）",
-                Left = 14, Top = 92, Width = g.Width - 28,
-                Checked = _settings.ShowNumberBadges
-            };
-            subtitle = new CheckBox
-            {
-                Text = "卡片底部显示应用名副标题",
-                Left = 220, Top = 60, Width = g.Width - 234,
-                Checked = _settings.ShowAppSubtitle
-            };
-            g.Controls.Add(lblSize);
-            g.Controls.Add(cardSize);
-            g.Controls.Add(lblTheme);
-            g.Controls.Add(theme);
-            g.Controls.Add(badges);
-            g.Controls.Add(subtitle);
+            // 背景统一在 Form_Paint 里画，这里留空避免与渐变底色打架。
         }
 
-        private void BuildScopeGroup(GroupBox g, out CheckBox allVd, out CheckBox scopeAll)
+        // ---------------------------------------------------------------- 布局
+
+        private void BuildLayout()
         {
-            scopeAll = new CheckBox
-            {
-                Text = "默认显示所有屏幕的窗口（关闭则只切鼠标所在屏）",
-                Left = 14, Top = 26, Width = g.Width - 28,
-                Checked = _settings.ScopeAllMonitors
-            };
-            allVd = new CheckBox
-            {
-                Text = "显示其他虚拟桌面的窗口",
-                Left = 14, Top = 58, Width = g.Width - 28,
-                Checked = _settings.ShowAllVirtualDesktops
-            };
+            _groups.Clear();
 
-            // 长提示两行显示：AutoSize+WordBreak 让 Label 按宽度自动折行并撑足高度
-            var hint = new Label
-            {
-                Text = "提示：面板打开时，按住 Alt 再按 `（Tab 上方）可临时切换“当前屏 / 全部屏”；"
-                     + "按住 Alt 再按 V 可临时切换是否包含其他虚拟桌面的窗口。",
-                Left = 14, Top = 88, Width = g.Width - 28,
-                ForeColor = Color.Gray,
-                AutoSize = true,
-                MaximumSize = new Size(g.Width - 28, 0),
-                UseCompatibleTextRendering = true
-            };
+            int w = FORM_W - PAD_X * 2;
+            int y = HEAD_H;
 
-            g.Controls.Add(scopeAll);
-            g.Controls.Add(allVd);
-            g.Controls.Add(hint);
+            var appearance = new Group
+            {
+                Title = "外观",
+                Labels = new[]
+                {
+                    "卡片大小",
+                    "配色主题",
+                    "卡片显示序号角标（按住 Alt 按数字键直选）",
+                    "卡片底部显示应用名副标题"
+                }
+            };
+            appearance.Rect = new Rectangle(PAD_X, y, w,
+                GROUP_HEAD + appearance.Labels.Length * ROW_H + GROUP_PAD);
+            appearance.Rows = SplitRows(appearance);
+            _groups.Add(appearance);
+            y = appearance.Rect.Bottom + GAP;
+
+            var scope = new Group
+            {
+                Title = "切换范围",
+                Labels = new[]
+                {
+                    "默认显示所有屏幕的窗口（关闭则只切鼠标所在屏）",
+                    "显示其他虚拟桌面的窗口"
+                }
+            };
+            scope.Rect = new Rectangle(PAD_X, y, w, GROUP_HEAD + 2 * ROW_H + 34 + GROUP_PAD);
+            scope.Rows = SplitRows(scope);
+            scope.Hint = "提示：面板打开时，按住 Alt 再按 `（Tab 上方）可临时切换「当前屏 / 全部屏」；"
+                + "按住 Alt 再按 V 可临时切换是否包含其他虚拟桌面的窗口。";
+            scope.HintRect = new Rectangle(scope.Rect.X + 14, scope.Rows[1].Bottom + 1,
+                scope.Rect.Width - 28, 32);
+            _groups.Add(scope);
+            y = scope.Rect.Bottom + GAP;
+
+            var hotkey = new Group
+            {
+                Title = "快捷键",
+                Labels = new[]
+                {
+                    "打开 / 切换窗口",
+                    "关闭选中窗口",
+                    "切换显示范围",
+                    "切换虚拟桌面范围"
+                }
+            };
+            hotkey.Rect = new Rectangle(PAD_X, y, w,
+                GROUP_HEAD + 4 * ROW_H + 20 + 18 + GROUP_PAD);
+            hotkey.Rows = SplitRows(hotkey);
+            hotkey.Hint = "点右侧方框，再按下要用的组合键即可录入（需含 Alt / Ctrl / Shift）。";
+            hotkey.HintRect = new Rectangle(hotkey.Rect.X + 14, hotkey.Rows[3].Bottom + 1,
+                hotkey.Rect.Width - 28, 18);
+            _statusRect = new Rectangle(hotkey.Rect.X + 14, hotkey.HintRect.Bottom,
+                hotkey.Rect.Width - 28, 18);
+            _groups.Add(hotkey);
+            y = hotkey.Rect.Bottom + GAP;
+
+            var general = new Group
+            {
+                Title = "常规",
+                Labels = new[] { "开机时自动启动" }
+            };
+            general.Rect = new Rectangle(PAD_X, y, w, GROUP_HEAD + ROW_H + GROUP_PAD);
+            general.Rows = SplitRows(general);
+            _groups.Add(general);
+
+            _footerLineY = general.Rect.Bottom + GAP;
+            ClientSize = new Size(FORM_W, _footerLineY + 12 + 32 + 12);
         }
 
-        /// <summary>
-        /// 快捷键分组：每个动作一行「名称 + 录制框」。点录制框后按下组合键即可录入，
-        /// 需包含 Alt / Ctrl / Shift 等修饰键；与其他动作重复则拒绝并提示。
-        /// </summary>
-        private void BuildHotkeyGroup(GroupBox g)
+        private static Rectangle[] SplitRows(Group g)
         {
-            var hint = new Label
-            {
-                Text = "点右侧方框，再按下要用的组合键即可录入（需含 Alt / Ctrl / Shift）。",
-                Left = 14, Top = 18, Width = g.Width - 28,
-                ForeColor = Color.Gray
-            };
-            g.Controls.Add(hint);
-
-            int labelW = 156, boxW = 160, rowH = 30, y = 42;
-            _hkBoxes[HK_SWITCH] = MakeHotkeyRow(g, "打开 / 切换窗口", y, labelW, boxW, HK_SWITCH, _hkSwitchMods, _hkSwitchKey); y += rowH;
-            _hkBoxes[HK_CLOSE] = MakeHotkeyRow(g, "关闭选中窗口", y, labelW, boxW, HK_CLOSE, _hkCloseMods, _hkCloseKey); y += rowH;
-            _hkBoxes[HK_SCOPE] = MakeHotkeyRow(g, "切换显示范围", y, labelW, boxW, HK_SCOPE, _hkScopeMods, _hkScopeKey); y += rowH;
-            _hkBoxes[HK_VD] = MakeHotkeyRow(g, "切换虚拟桌面范围", y, labelW, boxW, HK_VD, _hkVdMods, _hkVdKey); y += rowH;
-
-            _hotkeyStatus = new Label
-            {
-                Left = 14, Top = y + 2, Width = g.Width - 28, Height = 16,
-                ForeColor = Color.FromArgb(200, 60, 60), AutoSize = false
-            };
-            g.Controls.Add(_hotkeyStatus);
+            var rows = new Rectangle[g.Labels.Length];
+            for (int i = 0; i < rows.Length; i++)
+                rows[i] = new Rectangle(g.Rect.X, g.Rect.Y + GROUP_HEAD + i * ROW_H,
+                    g.Rect.Width, ROW_H);
+            return rows;
         }
 
-        private TextBox MakeHotkeyRow(GroupBox g, string text, int top, int labelW, int boxW,
-            int action, int mods, int vk)
+        private void PlaceRight(Group g, int rowIndex, Control c, int cw, int ch)
         {
-            var lbl = new Label
-            {
-                Text = text, Left = 14, Top = top + 4, Width = labelW, AutoSize = false
-            };
-            var box = new TextBox
-            {
-                Left = 14 + labelW, Top = top, Width = boxW,
-                ReadOnly = true, TextAlign = HorizontalAlignment.Center,
-                Text = HotkeySpec.Describe(mods, vk),
-                Cursor = Cursors.Hand,
-                Tag = action
-            };
-            box.KeyDown += OnHotkeyBoxKeyDown;
-            box.Enter += delegate { if (_hotkeyStatus != null) _hotkeyStatus.Text = ""; };
-            g.Controls.Add(lbl);
-            g.Controls.Add(box);
-            return box;
+            var rr = g.Rows[rowIndex];
+            c.Size = new Size(cw, ch);
+            c.Location = new Point(rr.Right - 14 - cw, rr.Y + (rr.Height - ch) / 2);
         }
 
-        private void OnHotkeyBoxKeyDown(object sender, KeyEventArgs e)
+        // ---------------------------------------------------------------- 控件
+
+        private void BuildControls()
         {
-            e.SuppressKeyPress = true;
-            e.Handled = true;
+            int grLook = 0, grScope = 1, grHotkey = 2, grGeneral = 3;
 
-            var box = sender as TextBox;
-            if (box == null) return;
+            _cardSize = new UiSelect { Pal = _pal };
+            _cardSize.SetItems(new[] { "紧凑", "标准", "大卡片" });
+            PlaceRight(_groups[grLook], 0, _cardSize, 150, 28);
+            Controls.Add(_cardSize);
 
-            int vk = (int)e.KeyCode;
-            if (HotkeySpec.IsModifierKey(vk))
-                return;   // 只按下了修饰键，继续等主键
+            _theme = new UiSelect { Pal = _pal };
+            _theme.SetItems(new[] { "跟随系统", "深色", "浅色" });
+            PlaceRight(_groups[grLook], 1, _theme, 150, 28);
+            _theme.SelectedIndexChanged += delegate { RefreshPalette(); };
+            Controls.Add(_theme);
 
-            int mods = 0;
-            if ((e.Modifiers & Keys.Control) != 0) mods |= HotkeySpec.MOD_CTRL;
-            if ((e.Modifiers & Keys.Alt) != 0) mods |= HotkeySpec.MOD_ALT;
-            if ((e.Modifiers & Keys.Shift) != 0) mods |= HotkeySpec.MOD_SHIFT;
+            _badges = new UiSwitch { Pal = _pal };
+            PlaceRight(_groups[grLook], 2, _badges, 40, 22);
+            Controls.Add(_badges);
 
+            _subtitle = new UiSwitch { Pal = _pal };
+            PlaceRight(_groups[grLook], 3, _subtitle, 40, 22);
+            Controls.Add(_subtitle);
+
+            _scopeAll = new UiSwitch { Pal = _pal };
+            PlaceRight(_groups[grScope], 0, _scopeAll, 40, 22);
+            Controls.Add(_scopeAll);
+
+            _allVd = new UiSwitch { Pal = _pal };
+            PlaceRight(_groups[grScope], 1, _allVd, 40, 22);
+            Controls.Add(_allVd);
+
+            for (int i = 0; i < 4; i++)
+            {
+                int action = i;
+                var box = new UiKeycap { Pal = _pal };
+                box.HotkeyCaptured += delegate (int mods, int vk) { OnHotkeyCaptured(action, mods, vk); };
+                PlaceRight(_groups[grHotkey], i, box, 170, 28);
+                _hkBoxes[i] = box;
+                Controls.Add(box);
+            }
+
+            _startup = new UiSwitch { Pal = _pal };
+            PlaceRight(_groups[grGeneral], 0, _startup, 40, 22);
+            Controls.Add(_startup);
+
+            int btnTop = _footerLineY + 12;
+            int btnH = 32;
+
+            _btnReset = new UiButton { Pal = _pal, Kind = UiButtonKind.Ghost, Text = "恢复默认" };
+            _btnReset.Size = new Size(104, btnH);
+            _btnReset.Location = new Point(PAD_X, btnTop);
+            _btnReset.Click += delegate { OnResetDefaults(); };
+            Controls.Add(_btnReset);
+
+            _btnOk = new UiButton { Pal = _pal, Kind = UiButtonKind.Primary, Text = "确定" };
+            _btnOk.Size = new Size(96, btnH);
+            _btnOk.Location = new Point(FORM_W - PAD_X - 96, btnTop);
+            _btnOk.Click += delegate { if (Commit()) Close(); };
+            Controls.Add(_btnOk);
+
+            _btnCancel = new UiButton { Pal = _pal, Kind = UiButtonKind.Ghost, Text = "取消" };
+            _btnCancel.Size = new Size(96, btnH);
+            _btnCancel.Location = new Point(_btnOk.Left - 96 - 8, btnTop);
+            _btnCancel.Click += delegate { Close(); };
+            Controls.Add(_btnCancel);
+
+            _btnApply = new UiButton { Pal = _pal, Kind = UiButtonKind.Ghost, Text = "应用" };
+            _btnApply.Size = new Size(96, btnH);
+            _btnApply.Location = new Point(_btnCancel.Left - 96 - 8, btnTop);
+            _btnApply.Click += delegate { Commit(); };
+            Controls.Add(_btnApply);
+
+            _btnClose = new UiButton { Pal = _pal, Kind = UiButtonKind.Ghost, Text = "×" };
+            _btnClose.Size = new Size(30, 30);
+            _btnClose.Location = new Point(FORM_W - PAD_X - 30, 12);
+            _btnClose.Click += delegate { Close(); };
+            Controls.Add(_btnClose);
+        }
+
+        // ---------------------------------------------------------------- 绘制
+
+        private void Form_Paint(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            var full = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
+            using (var b = new LinearGradientBrush(full, _pal.PanelBack, _pal.PanelBack2,
+                LinearGradientMode.Vertical))
+                g.FillRectangle(b, full);
+
+            UiPaint.DrawRounded(g, new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1),
+                16, _pal.PanelBorder, 1f);
+
+            TextRenderer.DrawText(g, "AltTabPlus 设置", _fontTitle,
+                new Rectangle(PAD_X + 4, 13, 360, 24), _pal.TextColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "同屏窗口切换器 · 外观与行为", _fontSub,
+                new Rectangle(PAD_X + 4, 35, 360, 18), _pal.HintText,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            foreach (var gr in _groups)
+            {
+                UiPaint.FillRounded(g, gr.Rect, 12, _pal.GroupBack);
+                UiPaint.DrawRounded(g, gr.Rect, 12, _pal.GroupBorder, 1f);
+
+                TextRenderer.DrawText(g, gr.Title, _fontGroup,
+                    new Rectangle(gr.Rect.X + 14, gr.Rect.Y + 5, gr.Rect.Width - 28, 18),
+                    _pal.GroupTitle,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+                for (int i = 0; i < gr.Rows.Length; i++)
+                {
+                    var rr = gr.Rows[i];
+                    TextRenderer.DrawText(g, gr.Labels[i], _fontText,
+                        new Rectangle(rr.X + 14, rr.Y, rr.Width - 28 - 190, rr.Height),
+                        _pal.TextColor,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+                    if (i < gr.Rows.Length - 1 || !string.IsNullOrEmpty(gr.Hint))
+                    {
+                        using (var p = new Pen(_pal.RowSeparator, 1f))
+                            g.DrawLine(p, rr.X + 14, rr.Bottom - 1, rr.Right - 14, rr.Bottom - 1);
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(gr.Hint))
+                    TextRenderer.DrawText(g, gr.Hint, _fontHint, gr.HintRect, _pal.HintText,
+                        TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            }
+
+            if (!string.IsNullOrEmpty(_statusText))
+                TextRenderer.DrawText(g, _statusText, _fontHint, _statusRect,
+                    _statusBad ? _pal.Danger : _pal.HintText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            using (var p = new Pen(_pal.RowSeparator, 1f))
+                g.DrawLine(p, PAD_X, _footerLineY, ClientSize.Width - PAD_X, _footerLineY);
+        }
+
+        // ---------------------------------------------------------------- 调色板切换
+
+        private void RefreshPalette()
+        {
+            var probe = new AppSettings();
+            probe.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
+            _pal = probe.ResolveDark() ? Palette.Dark() : Palette.Light();
+
+            BackColor = _pal.PanelBack;
+            foreach (Control c in Controls)
+            {
+                var sw = c as UiSwitch; if (sw != null) { sw.Pal = _pal; continue; }
+                var se = c as UiSelect; if (se != null) { se.Pal = _pal; continue; }
+                var kc = c as UiKeycap; if (kc != null) { kc.Pal = _pal; continue; }
+                var bt = c as UiButton; if (bt != null) { bt.Pal = _pal; continue; }
+            }
+
+            Invalidate(true);
+            Update();
+        }
+
+        // ---------------------------------------------------------------- 交互
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+
+            if (_cardSize != null) _cardSize.CloseDrop();
+            if (_theme != null) _theme.CloseDrop();
+
+            if (e.Button == MouseButtons.Left && e.Y <= HEAD_H)
+            {
+                _dragging = true;
+                _dragCursor = Cursor.Position;
+                _dragForm = Location;
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!_dragging) return;
+
+            var now = Cursor.Position;
+            Location = new Point(_dragForm.X + (now.X - _dragCursor.X),
+                _dragForm.Y + (now.Y - _dragCursor.Y));
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            _dragging = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (_cardSize != null) _cardSize.CloseDrop();
+            if (_theme != null) _theme.CloseDrop();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (_open == this) _open = null;
+            base.OnFormClosed(e);
+        }
+
+        // ---------------------------------------------------------------- 快捷键录入
+
+        private void OnHotkeyCaptured(int action, int mods, int vk)
+        {
             if (!HotkeySpec.IsValidMods(mods) || !HotkeySpec.IsValidKey(vk))
             {
-                WarnHotkey("快捷键需包含 Alt / Ctrl / Shift 等修饰键。");
+                WarnHotkey(action, "快捷键需包含 Alt / Ctrl / Shift 等修饰键。");
                 return;
             }
 
-            int action = box.Tag is int ? (int)box.Tag : -1;
             if (HotkeyConflicts(action, mods, vk))
             {
-                WarnHotkey("该组合键已被其他动作占用，请换一个。");
+                WarnHotkey(action, "该组合键已被其他动作占用，请换一个。");
                 return;
             }
 
             SetHotkey(action, mods, vk);
-            box.Text = HotkeySpec.Describe(mods, vk);
-            if (_hotkeyStatus != null) _hotkeyStatus.Text = "";
+            ClearHotkeyWarns();
+            int m = mods, k = vk;
+            SyncHotkeyBox(action, m, k);
         }
 
         private void SetHotkey(int action, int mods, int vk)
@@ -394,10 +553,33 @@ namespace AltTabPlus
             return false;
         }
 
-        private void WarnHotkey(string msg)
+        private void WarnHotkey(int action, string msg)
         {
-            if (_hotkeyStatus != null) _hotkeyStatus.Text = msg;
+            ClearHotkeyWarns();
+            if (action >= 0 && action < _hkBoxes.Length && _hkBoxes[action] != null)
+                _hkBoxes[action].Warn = true;
+            _statusText = msg;
+            _statusBad = true;
+            Invalidate();
         }
+
+        private void ClearHotkeyWarns()
+        {
+            for (int i = 0; i < _hkBoxes.Length; i++)
+                if (_hkBoxes[i] != null) _hkBoxes[i].Warn = false;
+
+            _statusText = "";
+            _statusBad = false;
+            Invalidate();
+        }
+
+        private void SyncHotkeyBox(int action, int mods, int vk)
+        {
+            var box = _hkBoxes[action];
+            if (box != null) box.Caption = HotkeySpec.Describe(mods, vk);
+        }
+
+        // ---------------------------------------------------------------- 读写设置
 
         /// <summary>把一份设置的值同步到界面控件（“恢复默认”时复用）。</summary>
         private void ApplyToControls(AppSettings s)
@@ -420,13 +602,7 @@ namespace AltTabPlus
             SyncHotkeyBox(HK_SCOPE, _hkScopeMods, _hkScopeKey);
             SyncHotkeyBox(HK_VD, _hkVdMods, _hkVdKey);
 
-            if (_hotkeyStatus != null) _hotkeyStatus.Text = "";
-        }
-
-        private void SyncHotkeyBox(int action, int mods, int vk)
-        {
-            var box = _hkBoxes[action];
-            if (box != null) box.Text = HotkeySpec.Describe(mods, vk);
+            ClearHotkeyWarns();
         }
 
         /// <summary>「恢复默认」：确认后把全部设置恢复为程序默认值并立即保存生效。</summary>
@@ -477,7 +653,7 @@ namespace AltTabPlus
             catch (Exception ex)
             {
                 // 设置页异常不再被静默吞掉，弹出真实原因，便于定位
-                MessageBox.Show("保存设置失败：" + ex.Message, "同屏 Alt+Tab 切换器",
+                MessageBox.Show("保存设置失败：" + ex.Message, "AltTabPlus",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }

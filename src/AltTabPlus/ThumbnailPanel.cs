@@ -6,94 +6,32 @@ using System.Windows.Forms;
 
 namespace AltTabPlus
 {
-    /// <summary>面板配色：深色 / 浅色两套。</summary>
-    internal sealed class Palette
-    {
-        public Color PanelBack;
-        public Color PanelBorder;
-        public Color HeaderText;
-        public Color HeaderHint;
-        public Color CardBack;
-        public Color CardBorder;
-        public Color SelCardBack;
-        public Color SelBorder;
-        public Color Glow;
-        public Color TextColor;
-        public Color SubTextColor;
-        public Color BadgeBack;
-        public Color BadgeText;
-        public Color SelBadgeBack;
-        public Color ThumbBack;
-        public Color ThumbBorder;
-        public Color MinimizedTag;
-
-        public static Palette Dark()
-        {
-            return new Palette
-            {
-                PanelBack = Color.FromArgb(31, 31, 31),
-                PanelBorder = Color.FromArgb(88, 88, 88),
-                HeaderText = Color.FromArgb(255, 255, 255),
-                HeaderHint = Color.FromArgb(168, 168, 168),
-                CardBack = Color.FromArgb(45, 45, 45),
-                CardBorder = Color.FromArgb(96, 96, 96),
-                SelCardBack = Color.FromArgb(36, 96, 138),
-                SelBorder = Color.FromArgb(126, 216, 255),
-                Glow = Color.FromArgb(255, 120, 205, 255),
-                TextColor = Color.FromArgb(255, 255, 255),
-                SubTextColor = Color.FromArgb(178, 178, 178),
-                BadgeBack = Color.FromArgb(64, 64, 64),
-                BadgeText = Color.FromArgb(224, 224, 224),
-                SelBadgeBack = Color.FromArgb(76, 194, 255),
-                ThumbBack = Color.FromArgb(20, 20, 20),
-                ThumbBorder = Color.FromArgb(72, 72, 72),
-                MinimizedTag = Color.FromArgb(190, 190, 190)
-            };
-        }
-
-        public static Palette Light()
-        {
-            return new Palette
-            {
-                PanelBack = Color.FromArgb(243, 244, 246),
-                PanelBorder = Color.FromArgb(176, 182, 190),
-                HeaderText = Color.FromArgb(32, 34, 38),
-                HeaderHint = Color.FromArgb(110, 114, 120),
-                CardBack = Color.FromArgb(255, 255, 255),
-                CardBorder = Color.FromArgb(178, 184, 192),
-                SelCardBack = Color.FromArgb(214, 240, 255),
-                SelBorder = Color.FromArgb(0, 120, 215),
-                Glow = Color.FromArgb(255, 0, 130, 220),
-                TextColor = Color.FromArgb(28, 30, 34),
-                SubTextColor = Color.FromArgb(110, 114, 120),
-                BadgeBack = Color.FromArgb(226, 229, 234),
-                BadgeText = Color.FromArgb(70, 74, 80),
-                SelBadgeBack = Color.FromArgb(0, 120, 215),
-                ThumbBack = Color.FromArgb(225, 227, 231),
-                ThumbBorder = Color.FromArgb(206, 209, 214),
-                MinimizedTag = Color.FromArgb(110, 114, 120)
-            };
-        }
-    }
-
     /// <summary>
-    /// 切换面板：圆角卡片，固定尺寸按 16:9 网格排列，窗口多了换行、行吸附滚动；无标题栏。
-    /// 卡片底部显示图标+标题(+应用名副标题)，左上角可显示 1..9 序号角标。
+    /// 切换面板：圆角卡片网格，卡片尺寸固定（缩略区按 16:9 取高），窗口多了换行、右侧细滚动条自由滚动。
+    /// 卡片顶部为操作条（序号角标 / 关闭按钮），中部为窗口画面，底部为图标 + 标题(+应用名副标题)。
     /// 缩略图用 DWM 实时缩略图、最小化窗口用静态快照回退。所有尺寸按目标显示器 DPI 缩放。
-    /// 这是 v2 稳定面板的增量美化版：保留缩略图池化、悬停装弹、滚轮滚动等经过验证的机制。
+    /// 视觉对齐《新界面设计稿》：面板 16 / 卡片 12 / 缩略区 8 圆角，选中态为 2px 亮色内描边 + 贴边内发光；
+    /// 所有绘制严格落在卡片矩形内（不做外投影），保证局部重绘不留残影。
     /// </summary>
     internal sealed class ThumbnailPanel : Form
     {
-        // ---- 布局基准（单位 DIP，96 DPI）----
-        private const int BasePad = 22;
-        private const int BaseGap = 14;
-        private const int ScrollBarW = 10;       // 右侧细滚动条宽度(DIP)
+        // ---- 布局基准（单位 DIP，96 DPI，取自设计稿）----
+        private const int BasePad = 20;          // 面板内边距
+        private const int BaseGap = 16;          // 卡片间距
+        private const int ScrollBarW = 6;        // 右侧细滚动条宽度
         private const int MinCardW = 140;
         private const int BasePanelMaxW = 2000;
-        private const int IconSize = 16;
-        private const int RadiusPanel = 10;
-        private const int RadiusCard = 8;
-        private const int BaseHeaderDIP = 28;   // 卡片顶部操作条(放序号角标/关闭按钮)
+        private const int IconSize = 18;
+        private const int RadiusPanel = 16;
+        private const int RadiusCard = 12;
+        private const int RadiusThumb = 8;
+        private const int BaseCardPad = 8;       // 卡片内边距
+        private const int BaseTopBarH = 24;      // 顶部操作条（放序号角标 / 关闭按钮）
+        private const int BaseThumbTopGap = 6;   // 操作条与缩略区间距
+        private const int BaseInfoGap = 8;       // 缩略区与信息条间距
+        private const int BaseInfoStripH = 44;   // 底部信息条高度
+        private const int BaseBadgeSize = 20;
+        private const int BaseCloseSize = 20;
 
         // 三档卡片尺寸对应的基准最大宽度
         private static int CardBaseWidth(CardSizePreset p)
@@ -120,7 +58,8 @@ namespace AltTabPlus
 
         private float _scale = 1f;
         private int _padX, _padY, _gap;
-        private int _cardW, _cardH, _infoStripH, _rowStep;
+        private int _cardPad, _topBarH, _thumbTopGap, _thumbInfoGap;
+        private int _cardW, _cardH, _thumbH, _infoStripH, _rowStep;
         private int _cols = 1, _rows = 1;
         private int _panelW, _panelH;
         private int _contentH, _viewH;
@@ -408,16 +347,22 @@ namespace AltTabPlus
             _padY = S(BasePad);
             _gap = S(BaseGap);
 
+            _cardPad = S(BaseCardPad);
+            _topBarH = S(BaseTopBarH);
+            _thumbTopGap = S(BaseThumbTopGap);
+            _thumbInfoGap = S(BaseInfoGap);
+            _infoStripH = S(BaseInfoStripH);
+
             var preset = _cfg != null ? _cfg.CardSize : CardSizePreset.Normal;
             int baseCardW = CardBaseWidth(preset);
-            // 有副标题时信息栏加高
-            bool sub = _cfg == null || _cfg.ShowAppSubtitle;
-            int infoDip = sub ? 46 : 30;
-            _infoStripH = S(infoDip);
 
-            // 固定卡片尺寸：不再随窗口数量缩小，多了就换行
+            // 固定卡片尺寸：不再随窗口数量缩小，多了就换行。
+            // 缩略区固定按 16:9 取高，卡片高 = 上下内边距 + 顶部操作条 + 缩略区间距 + 缩略区 + 信息条，
+            // 与窗口数量、是否“所有屏幕”都无关，保证任何情况下卡片都是同一尺寸。
             _cardW = S(baseCardW);
-            _cardH = _cardW * 9 / 16;
+            int innerW = Math.Max(1, _cardW - _cardPad * 2);
+            _thumbH = Math.Max(1, (int)Math.Round(innerW * 9.0 / 16.0));
+            _cardH = _cardPad * 2 + _topBarH + _thumbTopGap + _thumbH + _thumbInfoGap + _infoStripH;
             _rowStep = _cardH + _gap;
 
             // 面板上限
@@ -429,16 +374,21 @@ namespace AltTabPlus
             int availW = Math.Max(S(200), maxW - _padX * 2);
             int availH = Math.Max(S(120), maxH - _padY * 2);
 
-            _cols = Math.Max(1, (availW + _gap) / (_cardW + _gap));
+            // 列数取“能排下的列数”与“实际卡片数”的较小值：窗口少时面板随之收窄，
+            // 不再出现“只放 1~2 张卡片却撑满一屏、右侧空一大片”的情况。
+            int maxCols = Math.Max(1, (availW + _gap) / (_cardW + _gap));
+            _cols = Math.Min(maxCols, n);
             _rows = (n + _cols - 1) / _cols;
             _contentH = _rows * _cardH + (_rows - 1) * _gap;
 
             int sbW = S(ScrollBarW);
             if (_contentH > availH)
             {
-                // 需要滚动：右侧让出滚动条，重新算列数
-                int availW2 = Math.Max(S(200), maxW - _padX * 2 - sbW);
-                int cols2 = Math.Max(1, (availW2 + _gap) / (_cardW + _gap));
+                // 需要滚动：右侧让出滚动条，重新算列数（同样受实际卡片数上限约束，
+                // 否则卡片多时这一步会把列数又放大回去）。
+                int availW2 = Math.Max(S(200), maxW - _padX * 2 - sbW - S(6));
+                int maxCols2 = Math.Max(1, (availW2 + _gap) / (_cardW + _gap));
+                int cols2 = Math.Min(maxCols2, n);
                 if (cols2 != _cols)
                 {
                     _cols = cols2;
@@ -450,7 +400,8 @@ namespace AltTabPlus
             int gridW = _cols * _cardW + (_cols - 1) * _gap;
             _viewH = Math.Min(_contentH, availH);
 
-            _panelW = Math.Min(maxW, Math.Max(S(360), gridW + _padX * 2 + (_contentH > availH ? sbW : 0)));
+            // 面板最小宽 300：紧凑档单张卡片约 268 宽，若仍按下限 360 会被撑出两侧空白。
+            _panelW = Math.Min(maxW, Math.Max(S(300), gridW + _padX * 2 + (_contentH > availH ? sbW + S(6) : 0)));
             _panelH = Math.Min(maxH, Math.Max(S(180), _viewH + _padY * 2));
             _maxScroll = Math.Max(0, _contentH - _viewH);
             _scroll = 0;
@@ -488,17 +439,23 @@ namespace AltTabPlus
             return new Rectangle(x, y, _cardW, _cardH);
         }
 
+        /// <summary>缩略区（窗口画面）矩形：顶部让出操作条，底部让出信息条。</summary>
         private Rectangle CardThumbRect(int i)
         {
             var card = CardRect(i);
-            int inset = S(3);
-            int header = S(BaseHeaderDIP);
-            // 顶部让出一条“操作条”（放序号角标 / 关闭按钮）。DWM 实时缩略图是独立合成层、
-            // 绘制在本窗口内容之上，若缩略图铺到卡片最顶端会把 GDI 画的按钮盖住；让出后
-            // 缩略图整体落在操作条下方，按钮任何情况下都可见。
-            return new Rectangle(card.X + inset, card.Y + inset + header,
-                Math.Max(1, card.Width - inset * 2),
-                Math.Max(1, card.Height - _infoStripH - inset * 2 - header));
+            int x = card.X + _cardPad;
+            int y = card.Y + _cardPad + _topBarH + _thumbTopGap;
+            return new Rectangle(x, y,
+                Math.Max(1, card.Width - _cardPad * 2),
+                Math.Max(1, _thumbH));
+        }
+
+        /// <summary>底部信息条矩形（图标 + 标题 + 副标题 + 最小化胶囊）。</summary>
+        private Rectangle CardInfoRect(int i)
+        {
+            var card = CardRect(i);
+            return new Rectangle(card.X + _cardPad, card.Bottom - _cardPad - _infoStripH,
+                Math.Max(1, card.Width - _cardPad * 2), Math.Max(1, _infoStripH));
         }
 
         private int HitTest(Point p)
@@ -512,8 +469,9 @@ namespace AltTabPlus
         private Rectangle CloseButtonRect(int i)
         {
             var card = CardRect(i);
-            int d = S(18);
-            return new Rectangle(card.Right - S(6) - d, card.Y + S(6), d, d);
+            int d = S(BaseCloseSize);
+            int top = card.Y + _cardPad + Math.Max(0, (_topBarH - d) / 2);
+            return new Rectangle(card.Right - _cardPad - d, top, d, d);
         }
 
         /// <summary>命中测试关闭按钮：返回卡片索引，未命中返回 -1。</summary>
@@ -672,8 +630,9 @@ namespace AltTabPlus
             // 内容视口：整块面板里唯一允许承载卡片像素的区域。
             var view = new Rectangle(0, ContentTop, ClientSize.Width, Math.Max(1, _viewH));
 
-            // 铺整块不透明面板底（毛玻璃已移除，统一走实色 + 双缓冲绘制，滚动/切换都不会闪）。
-            using (var b = new SolidBrush(_pal.PanelBack))
+            // 面板底：自上而下的极淡竖向渐变（设计稿的 linear-gradient），双缓冲整块绘制，滚动/切换都不闪。
+            var panelRect = new Rectangle(0, 0, Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height));
+            using (var b = new LinearGradientBrush(panelRect, _pal.PanelBack, _pal.PanelBack2, LinearGradientMode.Vertical))
                 g.FillRectangle(b, ClientRectangle);
 
             // 卡片绘制裁剪到内容视口，卡片不会画到面板上下边距上。
@@ -693,21 +652,22 @@ namespace AltTabPlus
         private void DrawScrollBar(Graphics g)
         {
             if (_maxScroll <= 0) return;
-            int trackX = ClientSize.Width - _padX + S(6);
-            int trackW = S(ScrollBarW) - S(4);
-            if (trackW < S(3)) trackW = S(3);
+            int trackW = S(ScrollBarW);
+            int trackX = ClientSize.Width - _padX + S(7);
+            if (trackX + trackW > ClientSize.Width - S(3)) trackX = ClientSize.Width - S(3) - trackW;
             var track = new Rectangle(trackX, _padY, trackW, _viewH);
 
-            using (var path = RoundedRect(track, trackW / 2))
-            using (var b = new SolidBrush(Color.FromArgb(48, _pal.TextColor)))
+            using (var path = RoundedRect(track, Math.Max(1, trackW / 2)))
+            using (var b = new SolidBrush(_pal.ScrollTrack))
                 g.FillPath(b, path);
 
-            int total = _contentH;
+            int total = Math.Max(1, _contentH);
             int thumbH = Math.Max(S(24), _viewH * _viewH / total);
             int thumbY = _padY + (_viewH - thumbH) * _scroll / Math.Max(1, _maxScroll);
+
             var thumb = new Rectangle(trackX, thumbY, trackW, thumbH);
-            using (var path = RoundedRect(thumb, trackW / 2))
-            using (var b = new SolidBrush(Color.FromArgb(120, _pal.TextColor)))
+            using (var path = RoundedRect(thumb, Math.Max(1, trackW / 2)))
+            using (var b = new SolidBrush(_pal.ScrollThumb))
                 g.FillPath(b, path);
         }
 
@@ -729,11 +689,16 @@ namespace AltTabPlus
             if (sel)
                 DrawSelection(g, card);
             else
-                DrawCardOutline(g, card, _pal.CardBorder, Math.Max(1.2f, 1.2f * _scale));
+                DrawCardOutline(g, card, _pal.CardBorder, Math.Max(1f, 1f * _scale));
 
             var cell = CardThumbRect(i);
-            using (var b = new SolidBrush(_pal.ThumbBack))
-                g.FillRectangle(b, cell);
+
+            // 缩略区底：圆角矩形 + 极淡描边，让窗口画面像“嵌在卡片里的一块屏”。
+            using (var path = RoundedRect(cell, S(RadiusThumb)))
+            {
+                using (var b = new SolidBrush(_pal.ThumbBack))
+                    g.FillPath(b, path);
+            }
 
             // 静态快照统一按“位图自身比例”等比缩放并居中，再裁剪到缩略区内：无论位图尺寸/
             // 比例如何，都完整落在缩略区、不越界、不被非等比拉伸（根治“只显示一部分/被放大”）。
@@ -767,7 +732,8 @@ namespace AltTabPlus
                 DrawIconPlaceholder(g, it, cell);
 
             using (var pen = new Pen(_pal.ThumbBorder))
-                g.DrawRectangle(pen, cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
+            using (var path = RoundedRect(new Rectangle(cell.X, cell.Y, cell.Width - 1, cell.Height - 1), S(RadiusThumb)))
+                g.DrawPath(pen, path);
 
             // 序号角标 1..9
             if (_cfg == null || _cfg.ShowNumberBadges)
@@ -776,54 +742,78 @@ namespace AltTabPlus
             // 卡片右上角关闭按钮（画在顶部操作条内，不会被 DWM 缩略图覆盖）
             DrawCloseButton(g, card, sel);
 
-            // 底部信息栏：图标 + 标题 (+ 应用名副标题)
-            int stripTop = card.Bottom - _infoStripH;
-            int textX = card.X + S(8);
+            // 底部信息条：图标 + 标题 (+ 应用名副标题) (+ 已最小化胶囊)
+            DrawInfoStrip(g, it, card, sel);
+        }
+
+        /// <summary>底部信息条：应用图标 + 标题 +（可选）应用名副标题 +（可选）「已最小化」胶囊。</summary>
+        private void DrawInfoStrip(Graphics g, WindowInfo it, Rectangle card, bool sel)
+        {
+            var strip = CardInfoRect(0);
+            strip = new Rectangle(card.X + _cardPad, card.Bottom - _cardPad - _infoStripH,
+                Math.Max(1, card.Width - _cardPad * 2), Math.Max(1, _infoStripH));
+
+            int textX = strip.X + S(2);
 
             var icon = GetIcon(it.Hwnd);
             if (icon != null)
             {
                 int isz = S(IconSize);
-                int iconTop = stripTop + (_infoStripH - isz) / 2;
-                if (_cfg != null && _cfg.ShowAppSubtitle) iconTop = stripTop + S(4);
+                int iconTop = strip.Y + (strip.Height - isz) / 2;
                 g.DrawImage(icon, new Rectangle(textX, iconTop, isz, isz));
-                textX += isz + S(7);
+                textX += isz + S(8);
             }
 
-            bool sub = _cfg != null && _cfg.ShowAppSubtitle;
-            int textRight = card.Right - S(8);
-            int titleW = Math.Max(20, textRight - textX);
+            // 「已最小化」胶囊先量宽，正文区域据此让位，避免标题压到胶囊上。
+            int tagW = 0;
+            int tagH = S(18);
+            if (it.IsMinimized)
+            {
+                var tagSz = TextRenderer.MeasureText(g, "已最小化", _subFont, new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPrefix);
+                tagW = tagSz.Width + S(7) * 2;
+            }
 
+            int textRight = strip.Right - S(2) - (tagW > 0 ? tagW + S(6) : 0);
+            int titleW = Math.Max(S(20), textRight - textX);
+
+            bool sub = _cfg != null && _cfg.ShowAppSubtitle;
             if (sub)
             {
-                var titleRect = new Rectangle(textX, stripTop + S(2), titleW, S(20));
+                int titleH = S(17);
+                int subH = S(14);
+                int blockH = titleH + subH + S(1);
+                int top = strip.Y + Math.Max(0, (strip.Height - blockH) / 2);
+
+                var titleRect = new Rectangle(textX, top, titleW, titleH);
                 TextRenderer.DrawText(g, it.Title, sel ? _titleFontBold : _titleFont, titleRect,
                     _pal.TextColor,
-                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
                 string app = string.IsNullOrEmpty(it.AppName) ? "" : it.AppName;
-                var subRect = new Rectangle(textX, stripTop + S(22), titleW, S(18));
+                var subRect = new Rectangle(textX, top + titleH + S(1), titleW, subH);
                 TextRenderer.DrawText(g, app, _subFont, subRect, _pal.SubTextColor,
-                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
             else
             {
-                var titleRect = new Rectangle(textX, stripTop, titleW, _infoStripH);
+                var titleRect = new Rectangle(textX, strip.Y, titleW, strip.Height);
                 TextRenderer.DrawText(g, it.Title, sel ? _titleFontBold : _titleFont, titleRect,
                     _pal.TextColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
 
-            if (it.IsMinimized)
+            if (it.IsMinimized && tagW > 0)
             {
-                string tag = "已最小化";
-                var sz = TextRenderer.MeasureText(g, tag, _subFont);
-                var tagRect = new Rectangle(card.Right - sz.Width - S(8), stripTop + S(2), sz.Width, S(16));
-                TextRenderer.DrawText(g, tag, _subFont, tagRect, _pal.MinimizedTag,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                var tagRect = new Rectangle(strip.Right - S(2) - tagW, strip.Y + (strip.Height - tagH) / 2, tagW, tagH);
+                using (var path = RoundedRect(tagRect, tagH / 2))
+                using (var b = new SolidBrush(_pal.MinimizedTagBack))
+                    g.FillPath(b, path);
+                TextRenderer.DrawText(g, "已最小化", _subFont, tagRect, _pal.MinimizedTagText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
         }
 
@@ -844,45 +834,50 @@ namespace AltTabPlus
             g.InterpolationMode = oldInterp;
         }
 
+        /// <summary>序号角标：圆角方块，半透明底；选中时转为强调色实底。</summary>
         private void DrawBadge(Graphics g, Rectangle card, int i, bool sel)
         {
-            if (i >= 9) return;   // 只提供 1..9 直选
+            int n = _items.Count;
+            // 只有一张卡片时「按 1 直选」没有意义，不画角标，只留关闭按钮。
+            if (n <= 1 || i >= 9) return;
             string num = (i + 1).ToString();
-            int d = S(18);
-            var box = new Rectangle(card.X + S(6), card.Y + S(6), d, d);
-            using (var path = RoundedRect(box, S(5)))
+            int d = S(BaseBadgeSize);
+            int top = card.Y + _cardPad + Math.Max(0, (_topBarH - d) / 2);
+            var box = new Rectangle(card.X + _cardPad, top, d, d);
+            using (var path = RoundedRect(box, S(6)))
             using (var b = new SolidBrush(sel ? _pal.SelBadgeBack : _pal.BadgeBack))
                 g.FillPath(b, path);
             TextRenderer.DrawText(g, num, _badgeFont, box,
-                sel ? Color.White : _pal.BadgeText,
+                sel ? _pal.SelBadgeText : _pal.BadgeText,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
         /// <summary>
-        /// 卡片右上角的关闭按钮：圆角底 + 白色 ×。选中卡片上底色为红、其余为半透明前景色，
+        /// 卡片右上角的关闭按钮：圆角底 + ×。选中卡片上底色为红、其余为半透明前景色，
         /// 深/浅两种主题下都能看清。
         /// </summary>
         private void DrawCloseButton(Graphics g, Rectangle card, bool sel)
         {
-            int d = S(18);
-            var box = new Rectangle(card.Right - S(6) - d, card.Y + S(6), d, d);
+            var box = CloseButtonRect(0);
+            box = new Rectangle(card.Right - _cardPad - S(BaseCloseSize),
+                card.Y + _cardPad + Math.Max(0, (_topBarH - S(BaseCloseSize)) / 2),
+                S(BaseCloseSize), S(BaseCloseSize));
 
-            Color back = sel
-                ? Color.FromArgb(235, 214, 62, 62)
-                : Color.FromArgb(110, _pal.TextColor);
-            using (var path = RoundedRect(box, Math.Max(2, S(5))))
-            using (var b = new SolidBrush(back))
+            using (var path = RoundedRect(box, S(6)))
+            using (var b = new SolidBrush(sel ? _pal.SelCloseBack : _pal.CloseBack))
                 g.FillPath(b, path);
 
-            Color penColor = sel ? Color.White : _pal.TextColor;
+            Color penColor = sel ? _pal.SelCloseGlyph : _pal.CloseGlyph;
             float pw = Math.Max(1.5f, 1.5f * _scale);
             using (var pen = new Pen(penColor, pw))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
-                int m = Math.Max(3, d / 3);
-                g.DrawLine(pen, box.X + m, box.Y + m, box.Right - m, box.Bottom - m);
-                g.DrawLine(pen, box.Right - m, box.Y + m, box.X + m, box.Bottom - m);
+                int cx = box.X + box.Width / 2;
+                int cy = box.Y + box.Height / 2;
+                int m = Math.Max(3, (int)(box.Width * 0.22));
+                g.DrawLine(pen, cx - m, cy - m, cx + m, cy + m);
+                g.DrawLine(pen, cx + m, cy - m, cx - m, cy + m);
             }
         }
 
@@ -899,18 +894,20 @@ namespace AltTabPlus
         }
 
         /// <summary>
-        /// 选中态：贴边内发光 + 亮色内描边 + 顶部高亮条。
+        /// 选中态：贴边内发光 + 2px 亮色内描边，卡片底另由 DrawCard 换成蓝色调。
+        /// 不再使用顶部高亮条——整圈描边已足够醒目，且观感更干净。
         /// 全部绘制都在 card 矩形内部完成，局部重绘时能被整块擦掉，不会残留描边。
         /// </summary>
         private void DrawSelection(Graphics g, Rectangle card)
         {
             // 1) 贴边内发光：由外向内数道渐隐描边，营造“发光”观感但不越界
-            int glowMax = Math.Max(3, S(7));
+            int glowMax = Math.Max(3, S(9));
             for (int k = glowMax; k >= 1; k--)
             {
                 var r = Rectangle.Inflate(card, -k, -k);
                 if (r.Width <= 2 || r.Height <= 2) break;
-                int a = (int)(150.0 * (1.0 - (double)k / (glowMax + 1)));
+                double t = 1.0 - (double)k / (glowMax + 1);
+                int a = (int)(175.0 * t * t);
                 if (a <= 0) continue;
                 var c = _pal.Glow;
                 using (var path = RoundedRect(r, Math.Max(1, S(RadiusCard) - k)))
@@ -918,17 +915,8 @@ namespace AltTabPlus
                     g.DrawPath(pen, path);
             }
 
-            // 2) 亮色内描边
+            // 2) 亮色内描边（2px）
             DrawCardOutline(g, card, _pal.SelBorder, Math.Max(2f, 2f * _scale));
-
-            // 3) 顶部高亮条：一眼可辨的选中标记
-            int barH = Math.Max(2, S(3));
-            int sideInset = Math.Max(S(RadiusCard), S(12));
-            var bar = new Rectangle(card.X + sideInset, card.Y + Math.Max(1, S(2)),
-                Math.Max(1, card.Width - sideInset * 2), barH);
-            using (var path = RoundedRect(bar, barH / 2))
-            using (var b = new SolidBrush(_pal.SelBorder))
-                g.FillPath(b, path);
         }
 
         private static Rectangle FitInside(Size src, Rectangle dest)
