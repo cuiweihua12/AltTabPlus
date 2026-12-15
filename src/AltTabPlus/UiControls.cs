@@ -365,6 +365,8 @@ namespace AltTabPlus
                 }
                 int idx = i;
                 mi.Click += delegate { SetSel(idx); CloseDrop(); };
+                // 兜底：万一点击回调因下拉关闭时序未触发，再用 MouseUp 写一次选中值（SetSel 幂等）
+                mi.MouseUp += delegate { SetSel(idx); };
                 dd.Items.Add(mi);
             }
 

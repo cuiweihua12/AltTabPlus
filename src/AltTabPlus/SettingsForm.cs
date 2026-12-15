@@ -37,6 +37,10 @@ namespace AltTabPlus
         private Font _fontTitle, _fontSub, _fontGroup, _fontText, _fontHint;
 
         private UiSelect _cardSize, _theme;
+        // 外观项（卡片大小 / 配色主题）改为「选中即生效」，故记录打开设置页时的原值，供「取消 / 关闭」回滚
+        private readonly CardSizePreset _snapCardSize;
+        private readonly ThemeMode _snapTheme;
+        private bool _committed;
         private UiSwitch _badges, _subtitle, _scopeAll, _allVd, _startup;
         private readonly UiKeycap[] _hkBoxes = new UiKeycap[4];
         private UiButton _btnOk, _btnCancel, _btnApply, _btnReset, _btnClose;
@@ -161,6 +165,9 @@ namespace AltTabPlus
             BuildControls();
             ApplyToControls(_settings);
             _startup.Checked = AppSettings.IsStartupEnabled();
+
+            _snapCardSize = _settings.CardSize;
+            _snapTheme = _settings.Theme;
         }
 
         private void BuildFonts()
@@ -300,13 +307,14 @@ namespace AltTabPlus
 
             _cardSize = new UiSelect { Pal = _pal };
             _cardSize.SetItems(new[] { "紧凑", "标准", "大卡片" });
+            _cardSize.SelectedIndexChanged += delegate { ApplyLookLive(); };
             PlaceRight(_groups[grLook], 0, _cardSize, 150, 28);
             Controls.Add(_cardSize);
 
             _theme = new UiSelect { Pal = _pal };
             _theme.SetItems(new[] { "跟随系统", "深色", "浅色" });
             PlaceRight(_groups[grLook], 1, _theme, 150, 28);
-            _theme.SelectedIndexChanged += delegate { RefreshPalette(); };
+            _theme.SelectedIndexChanged += delegate { RefreshPalette(); ApplyLookLive(); };
             Controls.Add(_theme);
 
             _badges = new UiSwitch { Pal = _pal };
@@ -508,6 +516,8 @@ namespace AltTabPlus
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_open == this) _open = null;
+            // 两个外观项是「选中即生效」的：未点过「确定 / 应用」就关窗时，回滚到打开设置页时的值
+            if (!_committed) RevertLookLive();
             base.OnFormClosed(e);
         }
 
@@ -605,6 +615,41 @@ namespace AltTabPlus
             ClearHotkeyWarns();
         }
 
+        /// <summary>
+        /// 外观项（卡片大小 / 配色主题）「选中即生效」：写回设置、落盘并立即刷新面板。
+        /// 这两项是纯外观设置，改完希望能马上看到效果，不必先点「确定」。
+        /// </summary>
+        private void ApplyLookLive()
+        {
+            try
+            {
+                _settings.CardSize = (CardSizePreset)Math.Max(0, Math.Min(2, _cardSize.SelectedIndex));
+                _settings.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
+                _settings.Save();
+                if (_onApplied != null)
+                {
+                    try { _onApplied(); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>「取消 / 关闭」时把即时生效的外观项回滚为打开设置页时的值，保证取消语义一致。</summary>
+        private void RevertLookLive()
+        {
+            try
+            {
+                _settings.CardSize = _snapCardSize;
+                _settings.Theme = _snapTheme;
+                _settings.Save();
+                if (_onApplied != null)
+                {
+                    try { _onApplied(); } catch { }
+                }
+            }
+            catch { }
+        }
+
         /// <summary>「恢复默认」：确认后把全部设置恢复为程序默认值并立即保存生效。</summary>
         private void OnResetDefaults()
         {
@@ -643,6 +688,7 @@ namespace AltTabPlus
 
                 _settings.Save();
                 AppSettings.SetStartup(_startup.Checked);
+                _committed = true;
 
                 if (_onApplied != null)
                 {
