@@ -36,6 +36,10 @@ namespace AltTabPlus
 
         private Font _fontTitle, _fontSub, _fontGroup, _fontText, _fontHint;
 
+        /// <summary>两个外观下拉的选项名（与面板/设置页文案一一对应）。</summary>
+        private static readonly string[] CardSizeNames = { "紧凑", "标准", "大卡片" };
+        private static readonly string[] ThemeNames = { "跟随系统", "深色", "浅色" };
+
         private UiSelect _cardSize, _theme;
         // 外观项（卡片大小 / 配色主题）改为「选中即生效」，故记录打开设置页时的原值，供「取消 / 关闭」回滚
         private readonly CardSizePreset _snapCardSize;
@@ -306,13 +310,13 @@ namespace AltTabPlus
             int grLook = 0, grScope = 1, grHotkey = 2, grGeneral = 3;
 
             _cardSize = new UiSelect { Pal = _pal };
-            _cardSize.SetItems(new[] { "紧凑", "标准", "大卡片" });
+            _cardSize.SetItems(CardSizeNames);
             _cardSize.SelectedIndexChanged += delegate { ApplyLookLive(); };
             PlaceRight(_groups[grLook], 0, _cardSize, 150, 28);
             Controls.Add(_cardSize);
 
             _theme = new UiSelect { Pal = _pal };
-            _theme.SetItems(new[] { "跟随系统", "深色", "浅色" });
+            _theme.SetItems(ThemeNames);
             PlaceRight(_groups[grLook], 1, _theme, 150, 28);
             _theme.SelectedIndexChanged += delegate { RefreshPalette(); ApplyLookLive(); };
             Controls.Add(_theme);
@@ -446,6 +450,8 @@ namespace AltTabPlus
 
         private void RefreshPalette()
         {
+          try
+          {
             var probe = new AppSettings();
             probe.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
             _pal = probe.ResolveDark() ? Palette.Dark() : Palette.Light();
@@ -461,6 +467,30 @@ namespace AltTabPlus
 
             Invalidate(true);
             Update();
+          }
+          catch (Exception ex) { Program.LogException("Palette", ex); }
+        }
+
+        /// <summary>两个外观下拉是否有一个正展开。</summary>
+        private bool AnyDropOpen()
+        {
+            return (_cardSize != null && _cardSize.DropOpen)
+                || (_theme != null && _theme.DropOpen);
+        }
+
+        /// <summary>收起两个外观下拉的弹层。</summary>
+        private void CloseDrops()
+        {
+            if (_cardSize != null) _cardSize.CloseDrop();
+            if (_theme != null) _theme.CloseDrop();
+        }
+
+        /// <summary>在页脚状态行提示一句（红色表示出错）。</summary>
+        private void ShowStatus(string text, bool bad)
+        {
+            _statusText = text;
+            _statusBad = bad;
+            Invalidate();
         }
 
         // ---------------------------------------------------------------- 交互
@@ -469,8 +499,7 @@ namespace AltTabPlus
         {
             base.OnMouseDown(e);
 
-            if (_cardSize != null) _cardSize.CloseDrop();
-            if (_theme != null) _theme.CloseDrop();
+            CloseDrops();
 
             if (e.Button == MouseButtons.Left && e.Y <= HEAD_H)
             {
@@ -499,14 +528,15 @@ namespace AltTabPlus
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (_cardSize != null) _cardSize.CloseDrop();
-            if (_theme != null) _theme.CloseDrop();
+            CloseDrops();
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == Keys.Escape)
             {
+                // 下拉正展开时，先收下拉；再按一次才关设置页
+                if (AnyDropOpen()) { CloseDrops(); return true; }
                 Close();
                 return true;
             }
@@ -626,12 +656,30 @@ namespace AltTabPlus
                 _settings.CardSize = (CardSizePreset)Math.Max(0, Math.Min(2, _cardSize.SelectedIndex));
                 _settings.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
                 _settings.Save();
+
+                // 写配置失败时不再静默：页脚状态行直接说出来，并写日志
+                if (!string.IsNullOrEmpty(_settings.LastSaveError))
+                {
+                    Program.LogException("ApplyLook.Save", new Exception(_settings.LastSaveError));
+                    ShowStatus("外观已立即生效，但写入配置文件失败：" + _settings.LastSaveError, true);
+                }
+                else
+                {
+                    string cs = CardSizeNames[Math.Max(0, Math.Min(2, _cardSize.SelectedIndex))];
+                    string th = ThemeNames[Math.Max(0, Math.Min(2, _theme.SelectedIndex))];
+                    ShowStatus("外观已立即生效：卡片大小 " + cs + " · 配色主题 " + th, false);
+                }
+
                 if (_onApplied != null)
                 {
-                    try { _onApplied(); } catch { }
+                    try { _onApplied(); } catch (Exception ex) { Program.LogException("ApplyLook.Panel", ex); }
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Program.LogException("ApplyLook", ex);
+                ShowStatus("外观设置没能生效：" + ex.Message, true);
+            }
         }
 
         /// <summary>「取消 / 关闭」时把即时生效的外观项回滚为打开设置页时的值，保证取消语义一致。</summary>
@@ -644,10 +692,10 @@ namespace AltTabPlus
                 _settings.Save();
                 if (_onApplied != null)
                 {
-                    try { _onApplied(); } catch { }
+                    try { _onApplied(); } catch (Exception ex) { Program.LogException("RevertLook.Panel", ex); }
                 }
             }
-            catch { }
+            catch (Exception ex) { Program.LogException("RevertLook", ex); }
         }
 
         /// <summary>「恢复默认」：确认后把全部设置恢复为程序默认值并立即保存生效。</summary>
@@ -667,16 +715,19 @@ namespace AltTabPlus
         /// <summary>把控件值写回设置并持久化 / 应用。返回是否成功。</summary>
         private bool Commit()
         {
+            string step = "读界面值";
             try
             {
                 _settings.CardSize = (CardSizePreset)Math.Max(0, Math.Min(2, _cardSize.SelectedIndex));
                 _settings.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
+                step = "写内存设置";
                 _settings.ShowAllVirtualDesktops = _allVd.Checked;
                 _settings.ScopeAllMonitors = _scopeAll.Checked;
                 _settings.RunAtStartup = _startup.Checked;
                 _settings.ShowNumberBadges = _badges.Checked;
                 _settings.ShowAppSubtitle = _subtitle.Checked;
 
+                step = "写快捷键";
                 _settings.SwitchMods = _hkSwitchMods;
                 _settings.SwitchKey = _hkSwitchKey;
                 _settings.CloseMods = _hkCloseMods;
@@ -686,21 +737,36 @@ namespace AltTabPlus
                 _settings.VdMods = _hkVdMods;
                 _settings.VdKey = _hkVdKey;
 
+                step = "写配置文件";
                 _settings.Save();
-                AppSettings.SetStartup(_startup.Checked);
-                _committed = true;
+                if (!string.IsNullOrEmpty(_settings.LastSaveError))
+                    throw new InvalidOperationException("配置文件写入失败：" + _settings.LastSaveError);
 
+                step = "写开机自启";
+                AppSettings.SetStartup(_startup.Checked);
+
+                _committed = true;
+                step = "刷新面板";
                 if (_onApplied != null)
                 {
-                    try { _onApplied(); } catch { }
+                    try { _onApplied(); } catch (Exception ex) { Program.LogException("Commit.Panel", ex); }
                 }
+                ClearHotkeyWarns();
                 return true;
             }
             catch (Exception ex)
             {
-                // 设置页异常不再被静默吞掉，弹出真实原因，便于定位
-                MessageBox.Show("保存设置失败：" + ex.Message, "AltTabPlus",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                // 出错时说明卡在哪一步、原因是什么，并写日志，不再只给一句笼统提示
+                Program.LogException("Commit", ex);
+                ShowStatus("保存设置失败（" + step + "）：" + ex.Message, true);
+                try
+                {
+                    MessageBox.Show(this,
+                        "保存设置失败，出错步骤：" + step + "\n\n"
+                        + ex.Message + "\n\n诊断日志：" + Program.LogPath,
+                        "AltTabPlus", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
                 return false;
             }
         }

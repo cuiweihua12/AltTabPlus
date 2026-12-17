@@ -268,8 +268,9 @@ namespace AltTabPlus
     }
 
     /// <summary>
-    /// 自绘下拉选择框：外观与设计稿一致（圆角底 + 当前项 + 右侧箭头），
-    /// 点击弹出菜单列表（ToolStripDropDown 承载，复用同一套深/浅配色）。
+    /// 自绘下拉选择框：闭合态与设计稿一致（圆角底 + 当前项 + 右侧箭头）。
+    /// 点击后弹出的是一个独立的“弹层小窗口”（见 UiSelectPopup），
+    /// 内容与点击位置都由程序自己绘制与判定，不经过 ToolStrip 的下拉机制。
     /// </summary>
     internal sealed class UiSelect : Control
     {
@@ -277,7 +278,7 @@ namespace AltTabPlus
         private readonly List<string> _items = new List<string>();
         private int _sel;
         private bool _hot;
-        private ToolStripDropDown _dd;
+        private UiSelectPopup _drop;
 
         public UiSelect()
         {
@@ -289,7 +290,19 @@ namespace AltTabPlus
             TabStop = false;
         }
 
-        public Palette Pal { get { return _pal; } set { _pal = value; Invalidate(); } }
+        public Palette Pal
+        {
+            get { return _pal; }
+            set
+            {
+                _pal = value;
+                if (_drop != null) _drop.Pal = value;
+                Invalidate();
+            }
+        }
+
+        /// <summary>弹层是否正在展开。</summary>
+        public bool DropOpen { get { return _drop != null; } }
 
         public void SetItems(IEnumerable<string> items)
         {
@@ -322,90 +335,79 @@ namespace AltTabPlus
         {
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left) return;
+            if (_drop != null) { CloseDrop(); return; }   // 再点一次即收起
             OpenDrop();
         }
 
+        /// <summary>收起弹层（点别处、设置页失活、控件销毁时调用）。</summary>
         public void CloseDrop()
         {
-            if (_dd != null)
-            {
-                try { _dd.Close(); } catch { }
-                try { _dd.Dispose(); } catch { }
-                _dd = null;
-            }
+            var d = _drop;
+            _drop = null;
+            if (d == null) return;
+            try { d.Hide(); } catch { }
+            try { d.Dispose(); } catch { }
         }
 
         private void OpenDrop()
         {
             if (_items.Count == 0) return;
-            CloseDrop();
+            var owner = FindForm();
+            if (owner == null) return;
 
-            var dd = new ToolStripDropDown();
-            dd.AutoSize = true;
-            dd.Padding = new Padding(S(4));
-            dd.Margin = Padding.Empty;
-            dd.DropShadowEnabled = false;
-            dd.BackColor = _pal.MenuBack;
-            dd.Renderer = new UiMenuRenderer(_pal);
-            dd.Font = Font;
-
-            int itemW = Math.Max(S(60), Width - S(8));
-            int itemH = S(30);
-            for (int i = 0; i < _items.Count; i++)
+            UiSelectPopup pop = null;
+            try
             {
-                var mi = new ToolStripMenuItem(_items[i]);
-                mi.AutoSize = false;
-                mi.Size = new Size(itemW, itemH);
-                mi.Padding = new Padding(S(8), 0, S(8), 0);
-                mi.TextAlign = ContentAlignment.MiddleLeft;
-                mi.ForeColor = _pal.MenuText;
-                if (i == _sel)
-                {
-                    try { mi.Font = new Font(Font, FontStyle.Bold); } catch { }
-                }
-                int idx = i;
-                mi.Click += delegate { SetSel(idx); CloseDrop(); };
-                // 兜底：万一点击回调因下拉关闭时序未触发，再用 MouseUp 写一次选中值（SetSel 幂等）
-                mi.MouseUp += delegate { SetSel(idx); };
-                dd.Items.Add(mi);
+                pop = new UiSelectPopup(_items, _pal, Font, _sel, Dpi());
+                pop.Picked += OnPicked;
+                pop.ShowFor(this, owner);
+                _drop = pop;
             }
+            catch (Exception ex)
+            {
+                if (pop != null) { try { pop.Dispose(); } catch { } }
+                _drop = null;
+                Program.LogException("UiSelect.Open", ex);
+            }
+        }
 
-            dd.Opened += delegate
+        /// <summary>弹层里点中某一项：立刻写回选中值，弹层的销毁推迟到下一轮消息循环。</summary>
+        private void OnPicked(int idx)
+        {
+            SetSel(idx);
+
+            bool deferred = false;
+            var owner = FindForm();
+            if (owner != null && !owner.IsDisposed)
             {
                 try
                 {
-                    dd.Region = new Region(UiPaint.Rounded(
-                        new Rectangle(0, 0, dd.Width, dd.Height), S(10)));
+                    owner.BeginInvoke((MethodInvoker)delegate { CloseDrop(); });
+                    deferred = true;
                 }
-                catch { }
-            };
-            dd.Closed += delegate
-            {
-                _dd = null;
-                try { dd.Dispose(); } catch { }
-            };
-
-            _dd = dd;
-            dd.Show(this, new Point(0, Height + S(2)));
+                catch { deferred = false; }
+            }
+            if (!deferred) CloseDrop();
         }
 
         private void SetSel(int idx)
         {
             if (idx < 0 || idx >= _items.Count) return;
-            if (_sel != idx)
-            {
-                _sel = idx;
-                Invalidate();
-                var h = SelectedIndexChanged;
-                if (h != null) h(this, EventArgs.Empty);
-            }
+            if (_sel == idx) return;
+            _sel = idx;
+            Invalidate();
+            var h = SelectedIndexChanged;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        private int Dpi()
+        {
+            try { return DeviceDpi; } catch { return 96; }
         }
 
         private int S(int v)
         {
-            int dpi = 96;
-            try { dpi = DeviceDpi; } catch { }
-            return (int)Math.Round(v * dpi / 96.0);
+            return (int)Math.Round(v * Dpi() / 96.0);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -424,11 +426,10 @@ namespace AltTabPlus
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
 
-            // 右侧向下箭头
             int cx = Width - S(6) - arrowW / 2;
             int cy = Height / 2;
             int hw = S(5), hh = S(3);
-            using (var pen = new Pen(_pal.CtrlText, Math.Max(1f, 1.4f * DeviceDpi / 96f)))
+            using (var pen = new Pen(_pal.CtrlText, Math.Max(1f, 1.4f * Dpi() / 96f)))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
@@ -440,6 +441,188 @@ namespace AltTabPlus
         protected override void Dispose(bool disposing)
         {
             if (disposing) CloseDrop();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// 下拉弹层：一个独立的“不抢焦点”的小窗口，列表内容由本类自己绘制，点中哪一项也由本类按坐标自己判定。
+    /// 不涉及 ToolStrip 的下拉机制，因此不会出现“点了没反应”；因为不激活，弹出的同时设置页不会失活。
+    /// </summary>
+    internal sealed class UiSelectPopup : Form
+    {
+        private const int WS_EX_NOACTIVATE = 0x08000000;   // 弹出但不抢焦点
+        private const int WS_EX_TOOLWINDOW = 0x00000080;   // 不进任务栏 / 不参与 Alt+Tab
+
+        private readonly List<string> _items = new List<string>();
+        private readonly Font _font;
+        private readonly Font _bold;
+        private readonly int _sel;
+        private readonly int _pad;
+        private readonly int _itemH;
+        private Palette _pal;
+        private int _hot = -1;
+
+        /// <summary>点中某项后的回调（参数为索引）。</summary>
+        public event Action<int> Picked;
+
+        public UiSelectPopup(List<string> items, Palette pal, Font font, int sel, int dpi)
+        {
+            if (items != null) foreach (var s in items) _items.Add(s);
+            _pal = pal;
+            _font = font;
+            _sel = sel;
+            if (dpi <= 0) dpi = 96;
+            _pad = (int)Math.Round(4.0 * dpi / 96.0);
+            _itemH = (int)Math.Round(30.0 * dpi / 96.0);
+
+            Font bold = null;
+            try { bold = new Font(font.FontFamily, font.Size, FontStyle.Bold); } catch { }
+            _bold = bold != null ? bold : font;
+
+            // 注意：不设置本窗口的 Font 属性，避免窗口销毁时把设置页共用的字体一起释放掉。
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = pal.MenuBack;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            ClientSize = new Size(120, _pad * 2 + Math.Max(1, _items.Count) * _itemH);
+        }
+
+        public Palette Pal { get { return _pal; } set { _pal = value; BackColor = value.MenuBack; Invalidate(); } }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                return cp;
+            }
+        }
+
+        /// <summary>在 anchor 控件正下方弹出；下方空间不足时翻到上方，并整体夹在屏幕工作区内。</summary>
+        public void ShowFor(Control anchor, Form owner)
+        {
+            int w = Math.Max(anchor.Width, S(70));
+            int h = _pad * 2 + Math.Max(1, _items.Count) * _itemH;
+            ClientSize = new Size(w, h);
+
+            Rectangle wa = Screen.FromControl(anchor).WorkingArea;
+            Point topLeft = anchor.PointToScreen(new Point(0, 0));
+            Point belowLeft = anchor.PointToScreen(new Point(0, anchor.Height));
+
+            int x = belowLeft.X;
+            int y = belowLeft.Y + S(2);
+            if (y + h > wa.Bottom) y = topLeft.Y - h - S(2);
+            if (y < wa.Top) y = wa.Top;
+            if (x + w > wa.Right) x = wa.Right - w;
+            if (x < wa.Left) x = wa.Left;
+
+            Location = new Point(x, y);
+            if (owner != null && !owner.IsDisposed) Owner = owner;
+            Show();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyShape();
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            ApplyShape();
+        }
+
+        private void ApplyShape()
+        {
+            try
+            {
+                using (var p = UiPaint.Rounded(new Rectangle(0, 0, Width, Height), S(8)))
+                    Region = new Region(p);
+            }
+            catch { }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            UiPaint.FillRounded(g, new Rectangle(0, 0, Width, Height), S(8), _pal.MenuBack);
+            UiPaint.DrawRounded(g, new Rectangle(0, 0, Width - 1, Height - 1), S(8), _pal.MenuBorder, 1f);
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var r = ItemRect(i);
+                if (i == _hot)
+                    UiPaint.FillRounded(g,
+                        new Rectangle(r.X + S(2), r.Y + 1, Math.Max(1, r.Width - S(4)), Math.Max(1, r.Height - 2)),
+                        S(6), _pal.MenuHover);
+
+                bool cur = (i == _sel);
+                TextRenderer.DrawText(g, _items[i], cur ? _bold : _font, r,
+                    cur ? _pal.Accent : _pal.MenuText,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix
+                    | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int idx = Hit(e.Location);
+            if (idx != _hot) { _hot = idx; Invalidate(); }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            int idx = Hit(e.Location);
+            if (idx < 0) return;
+            _hot = -1;
+            Hide();                        // 先收起，视觉上立即生效
+            var h = Picked;
+            if (h != null) h(idx);         // 释放本窗口由 UiSelect 在下一轮消息循环里完成
+        }
+
+        private int Hit(Point p)
+        {
+            if (_itemH <= 0) return -1;
+            if (p.X < 0 || p.X >= Width) return -1;
+            int y = p.Y - _pad;
+            if (y < 0) return -1;
+            int idx = y / _itemH;
+            if (idx < 0 || idx >= _items.Count) return -1;
+            return idx;
+        }
+
+        private Rectangle ItemRect(int i)
+        {
+            return new Rectangle(_pad, _pad + i * _itemH, Math.Max(1, Width - _pad * 2), _itemH);
+        }
+
+        private int S(int v)
+        {
+            int dpi = 96;
+            try { dpi = DeviceDpi; } catch { }
+            return (int)Math.Round(v * dpi / 96.0);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _bold != null && !ReferenceEquals(_bold, _font))
+            {
+                try { _bold.Dispose(); } catch { }
+            }
             base.Dispose(disposing);
         }
     }

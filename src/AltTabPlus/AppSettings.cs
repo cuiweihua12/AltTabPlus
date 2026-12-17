@@ -37,6 +37,9 @@ namespace AltTabPlus
         public bool ShowNumberBadges = true;          // 卡片序号角标（Alt+数字直选）
         public bool ShowAppSubtitle = true;           // 卡片底部显示应用名副标题
 
+        /// <summary>最近一次写配置失败的原因；成功时为空。界面据此提示“写入失败”而不是假装成功。</summary>
+        public string LastSaveError;
+
         // ---- 快捷键（修饰键位掩码 + 主键虚拟键码，默认值见 HotkeySpec）----
         public int SwitchMods = HotkeySpec.DefaultSwitchMods;
         public int SwitchKey = HotkeySpec.DefaultSwitchKey;
@@ -95,15 +98,17 @@ namespace AltTabPlus
                 s.VdMods = LoadMods(map, "VdMods", HotkeySpec.DefaultVdMods);
                 s.VdKey = LoadKey(map, "VdKey", HotkeySpec.DefaultVdKey);
             }
-            catch
+            catch (Exception ex)
             {
-                // 配置不可读时静默回退默认值
+                // 配置不可读时回退默认值，但写日志便于排查
+                Program.LogException("Settings.Load", ex);
             }
             return s;
         }
 
         public void Save()
         {
+            LastSaveError = null;   // 每次保存先清零，失败时在下面写回原因
             try
             {
                 Directory.CreateDirectory(ConfigDir);
@@ -124,9 +129,11 @@ namespace AltTabPlus
                 };
                 File.WriteAllLines(ConfigPath, lines);
             }
-            catch
+            catch (Exception ex)
             {
-                // 配置目录不可写时不影响主功能
+                // 配置目录不可写时不影响主功能，但必须留下痕迹：写日志 + 记下原因供界面提示
+                LastSaveError = ex.Message;
+                Program.LogException("Settings.Save", ex);
             }
         }
 
