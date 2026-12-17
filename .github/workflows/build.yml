@@ -111,3 +111,21 @@ jobs:
           --title "AltTabPlus ${GITHUB_REF_NAME}（.NET 10 Native AOT）"
           --notes-file docs/release-notes-v28.md
           dist/AltTabPlus-x64.exe dist/AltTabPlus-arm64.exe
+
+      # 把同一版的 exe 与发行说明同步到 Gitee 发行版。
+      # 使用前需在 GitHub 仓库 Settings → Secrets and variables → Actions
+      # 新增名为 GITEE_TOKEN 的仓库密钥，值为 Gitee 私人令牌。
+      # 未配置密钥时脚本自动跳过；同步失败也不阻断 GitHub 侧发布（continue-on-error）。
+      - name: 同步同一版到 Gitee 发行版
+        continue-on-error: true
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_OWNER: blithesome
+          GITEE_REPO: alt-tab-plus
+        run: |
+          python3 .github/scripts/publish-gitee.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --notes docs/release-notes-v28.md \
+            --branch main \
+            --file dist/AltTabPlus-x64.exe \
+            --file dist/AltTabPlus-arm64.exe
