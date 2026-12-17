@@ -28,6 +28,7 @@ namespace AltTabPlus
         // 放行给系统。位定义见 HotkeySpec.MOD_*，主键与各动作键都按它匹配。
         private volatile int _mods;
         private MsgWindow _msg;
+        private SessionWindow _session;
         private ThumbnailPanel _panel;
         private NotifyIcon _tray;
 
@@ -73,6 +74,8 @@ namespace AltTabPlus
             BuildTray();
 
             _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit, OnNav, OnCloseSelected);
+            // 会话通知窗口必须在 UI 线程创建：WM_WTSSESSION_CHANGE 只投给创建该窗口的线程
+            _session = new SessionWindow(OnSessionLock, OnSessionUnlock);
             _panel = new ThumbnailPanel();
             _panel.RowActivated += OnRowActivated;
             _panel.CloseRequested += OnCloseRequested;
@@ -112,8 +115,7 @@ namespace AltTabPlus
         {
             _hookThreadId = Native.GetCurrentThreadId();
             _hookProc = HookProc;
-            _hook = Native.SetWindowsHookEx(
-                Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
+            InstallHook();
             _hookReady.Set();
 
             if (_hook == IntPtr.Zero) return;
@@ -122,12 +124,99 @@ namespace AltTabPlus
             Native.MSG msg;
             while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
             {
+                // 线程消息（hwnd 为空）：解锁后的重装请求必须由本线程自行处理，
+                // 因为低级钩子只能在其安装线程上装卸。取到后不要走 DispatchMessage。
+                if (msg.hwnd == IntPtr.Zero && msg.message == (uint)Native.WM_APP_REHOOK)
+                {
+                    InstallHook();
+                    continue;
+                }
+
                 Native.TranslateMessage(ref msg);
                 Native.DispatchMessage(ref msg);
             }
 
-            Native.UnhookWindowsHookEx(_hook);
-            _hook = IntPtr.Zero;
+            if (_hook != IntPtr.Zero)
+            {
+                Native.UnhookWindowsHookEx(_hook);
+                _hook = IntPtr.Zero;
+            }
+        }
+
+        /// <summary>
+        /// 在钩子线程上摘下再重装键盘钩子（幂等）。锁屏 / 解锁期间钩子可能被系统静默摘除，
+        /// 重装保证解锁后 Alt+Tab 接管立刻恢复，不必重启程序。
+        /// </summary>
+        private void InstallHook()
+        {
+            try
+            {
+                if (_hook != IntPtr.Zero)
+                {
+                    Native.UnhookWindowsHookEx(_hook);
+                    _hook = IntPtr.Zero;
+                }
+            }
+            catch { _hook = IntPtr.Zero; }
+
+            try
+            {
+                _hook = Native.SetWindowsHookEx(
+                    Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
+            }
+            catch { _hook = IntPtr.Zero; }
+        }
+
+        // ==================== 会话通知（锁屏 / 解锁） ====================
+
+        /// <summary>
+        /// 锁屏：会话切到安全桌面，本次按键的 KEYUP（尤其 Win 键）钩子收不到，
+        /// 自维护的修饰键位会残留。先清零，避免残留位污染后续 Alt+Tab 匹配。
+        /// </summary>
+        private void OnSessionLock()
+        {
+            try
+            {
+                _mods = 0;
+                ResetTransientState();
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 解锁 / 控制台重连 / 登录：清残修饰键 + 复位面板状态 + 让钩子线程重装键盘钩子。
+        /// 这是「Win+L 解锁后 Alt+Tab 落回系统原生、只有重启才恢复」的修复入口。
+        /// </summary>
+        private void OnSessionUnlock()
+        {
+            try
+            {
+                _mods = 0;
+                ResetTransientState();
+
+                // 请求钩子线程重装钩子（低级钩子只能在安装它的线程上装卸）
+                if (_hookThreadId != 0)
+                    Native.PostThreadMessage(_hookThreadId, (uint)Native.WM_APP_REHOOK,
+                        IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        /// <summary>丢弃一次切换过程中的临时状态（面板、预热缓存、当前列表，作用域回设置默认）。</summary>
+        private void ResetTransientState()
+        {
+            if (_open && _panel != null)
+            {
+                try { _panel.HidePanel(); } catch { }
+            }
+            _open = false;
+            _warm = null;
+            _items.Clear();
+            if (_cfg != null)
+            {
+                _scopeAll = _cfg.ScopeAllMonitors;
+                _scopeAllVd = _cfg.ShowAllVirtualDesktops;
+            }
         }
 
         private void BuildTray()
@@ -261,6 +350,11 @@ namespace AltTabPlus
                 _panel.HidePanel();
                 _panel.Dispose();
                 _panel = null;
+            }
+            if (_session != null)
+            {
+                _session.Destroy();
+                _session = null;
             }
             if (_msg != null)
             {

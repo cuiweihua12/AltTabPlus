@@ -22,6 +22,24 @@ namespace AltTabPlus
         public const int WM_ERASEBKGND = 0x0014;
         public const int WM_CLOSE = 0x0010;
 
+        // ---- 会话通知（锁屏 / 解锁）----
+        // 锁屏会切到安全桌面，本次按键（尤其 Win 键）的 KEYUP 钩子收不到，自维护的
+        // 修饰键位会残留，解锁后污染 Alt+Tab 匹配；收到解锁通知后需清残并重装钩子。
+        public const int WM_WTSSESSION_CHANGE = 0x02B1;
+        public const int WTS_CONSOLE_CONNECT = 0x1;
+        public const int WTS_CONSOLE_DISCONNECT = 0x2;
+        public const int WTS_REMOTE_CONNECT = 0x3;
+        public const int WTS_REMOTE_DISCONNECT = 0x4;
+        public const int WTS_SESSION_LOGON = 0x5;
+        public const int WTS_SESSION_LOGOFF = 0x6;
+        public const int WTS_SESSION_LOCK = 0x7;
+        public const int WTS_SESSION_UNLOCK = 0x8;
+        public const int NOTIFY_FOR_THIS_SESSION = 0x0;
+
+        // 钩子线程专用线程消息（PostThreadMessage 投递，hwnd 为空）：
+        // 请求钩子线程自行摘下再重装键盘钩子（解锁后恢复接管用）。
+        public const int WM_APP_REHOOK = 0x8010;
+
         public const int VK_TAB = 0x09;
         public const int VK_SHIFT = 0x10;
         public const int VK_LSHIFT = 0xA0;
@@ -332,6 +350,13 @@ namespace AltTabPlus
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        // ---- 会话通知（wtsapi32）：感知锁屏 / 解锁 / 控制台重连 ----
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        public static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int dwFlags);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        public static extern bool WTSUnRegisterSessionNotification(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
