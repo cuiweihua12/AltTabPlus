@@ -9,7 +9,7 @@ name: build
 #      注意：arm64 运行器标签 windows-11-arm 仅对「公开仓库」免费开放，私有仓库使用会失败。
 on:
   push:
-    branches: [ main, v3 ]
+    branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
@@ -109,5 +109,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}"
           --repo "${GITHUB_REPOSITORY}"
           --title "AltTabPlus ${GITHUB_REF_NAME}（.NET 10 Native AOT）"
-          --notes-file docs/release-notes-v25.md
+          --notes-file docs/release-notes-v28.md
           dist/AltTabPlus-x64.exe dist/AltTabPlus-arm64.exe
