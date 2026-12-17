@@ -383,6 +383,13 @@ namespace AltTabPlus
             _btnClose.Location = new Point(FORM_W - PAD_X - 30, 12);
             _btnClose.Click += delegate { Close(); };
             Controls.Add(_btnClose);
+
+            // 下拉展开时，点设置页上任何其它控件都先收起下拉（与系统自带下拉的手感一致）
+            foreach (Control c in Controls)
+            {
+                if (ReferenceEquals(c, _cardSize) || ReferenceEquals(c, _theme)) continue;
+                c.MouseDown += delegate { CloseDrops(); };
+            }
         }
 
         // ---------------------------------------------------------------- 绘制
