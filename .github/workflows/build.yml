@@ -1,7 +1,7 @@
 name: build
 
 # 触发时机：
-#  - 推送到 main 或 v3 分支时自动构建；
+#  - 推送到 main 分支，或推送 v* 标签时自动构建（标签触发时额外创建 Release）；
 #  - 需要时可在 Actions 页面手动触发（Run workflow）
 # 说明：本工作流在 GitHub 提供的 windows 运行器上编译 Native AOT 单文件 exe，
 #      一次运行同时产出 x64 与 arm64 两个原生可执行文件（矩阵两条腿各自原生编译）。
