@@ -331,12 +331,20 @@ namespace AltTabPlus
         protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { _hot = false; Invalidate(); base.OnMouseLeave(e); }
 
-        protected override void OnMouseClick(MouseEventArgs e)
+        // 展开 / 收起改在“按下”阶段完成：Click 事件依赖 MouseUp 送达，
+        // 在无边框窗体上第一次按下往往被“激活窗体”的流程吃掉，表现为“第一次点不动、第二次才行”。
+        protected override void OnMouseDown(MouseEventArgs e)
         {
-            base.OnMouseClick(e);
+            base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             if (_drop != null) { CloseDrop(); return; }   // 再点一次即收起
             OpenDrop();
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            // 展开 / 收起已在 OnMouseDown 完成；这里留空，避免同一次点击把刚展开的弹层又收掉。
+            base.OnMouseClick(e);
         }
 
         /// <summary>收起弹层（点别处、设置页失活、控件销毁时调用）。</summary>
@@ -526,7 +534,9 @@ namespace AltTabPlus
 
             Location = new Point(x, y);
             if (owner != null && !owner.IsDisposed) Owner = owner;
+            ApplyShape();                  // 先按最终尺寸建立命中区域，避免出现“点不到”的窗口期
             Show();
+            ApplyShape();                  // Show 之后再校准一次（个别情况下尺寸到此时才最终确定）
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -582,14 +592,36 @@ namespace AltTabPlus
             if (idx != _hot) { _hot = idx; Invalidate(); }
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 0x0003;
+
+        /// <summary>
+        /// 拦截 WM_MOUSEACTIVATE 并返回 MA_NOACTIVATE：告诉系统“不要因为这次点击去激活任何窗口，
+        /// 直接把点击交给本窗口”。否则第一次点击会被用来激活窗口，本弹层被顺势收起，
+        /// 表现为“第一次点不动、第二次才生效”。
+        /// </summary>
+        protected override void WndProc(ref Message m)
         {
-            base.OnMouseUp(e);
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = new IntPtr(MA_NOACTIVATE);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        /// <summary>
+        /// 在“按下”阶段就判定并生效。若留到 MouseUp 再处理，第一次点击有较大概率在
+        /// 激活流程中被吃掉；按下即生效也符合系统下拉的手感。
+        /// </summary>
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             int idx = Hit(e.Location);
             if (idx < 0) return;
             _hot = -1;
-            Hide();                        // 先收起，视觉上立即生效
+            try { Hide(); } catch { }      // 先收起，视觉上立即生效
             var h = Picked;
             if (h != null) h(idx);         // 释放本窗口由 UiSelect 在下一轮消息循环里完成
         }
